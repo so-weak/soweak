@@ -4,6 +4,70 @@ All notable changes to soweak are documented here. The project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [3.12.0] — UNRELEASED
+
+A security release. A review found that several documented defenses did not
+work in practice. They are fixed here, with tests that run the real SDKs.
+**Read [`MIGRATION.md`](MIGRATION.md) before you upgrade:** no API was removed,
+but requests that used to slip through may now be blocked or redacted.
+
+### Security
+
+- **Adapters ignored redactions.** `RedactEnforcer` and `TransformEnforcer`
+  decisions had no effect in the OpenAI, Anthropic, Gemini and LangChain
+  adapters. The original text was sent to the model and returned to the caller.
+- **`SoweakCallbackHandler` never blocked.** LangChain logged the exception and
+  carried on.
+- **Async clients and streams were not scanned.** With `AsyncOpenAI`,
+  `AsyncAnthropic` or `stream=True`, output reached the caller unchecked.
+- **Tool calls, tool results and multi-part messages were not scanned** by the
+  adapters.
+- **Overlapping matches leaked.** When two detectors matched overlapping spans,
+  `RedactEnforcer` could leave part of the secret in the text.
+- **Redacting documents and tool arguments had no effect.** Only the joined text
+  was rewritten, not the documents or arguments your code goes on to use.
+- **Streams were scanned after the text was emitted.** A secret split over two
+  chunks was shown in full. Redact rules had no effect on streams, and a policy
+  without `STREAM` rules left them unguarded.
+- **Audit files contained the secrets** that had just been redacted.
+- **Exceptions in a detector left no audit record.**
+
+### Added
+
+- **`SecureGenAI`** for the current `google-genai` SDK: `generate_content`,
+  streams, chats and their async versions. Tools that the SDK calls by itself
+  are checked before they run. Install with `pip install "soweak[genai]"`.
+- **`SecureOpenAI`** and **`SecureAnthropic`** accept async clients, `stream=True`,
+  `parse()`, and for OpenAI the Responses API.
+- **`context=`** on every adapter, and `soweak_context=` on a single call, so
+  that per-user budgets, rate limits and audit records work through them.
+- **`client.unguarded`** for the original client. Generation APIs that soweak
+  does not guard are refused instead of passed through silently.
+- **`Pipeline(on_error="block")`** to fail closed when a detector raises.
+- **`StreamingPipeline.guard_sync`** for ordinary iterators, and
+  `holdback_chars`.
+- **`guard_runnable`** accepts messages, prompt values, documents, lists and
+  dicts, not only strings.
+- **`OwaspCategory.id_2026`** maps each category to the
+  [OWASP LLM Top 10 2026](https://genai.owasp.org/llm-top-10/).
+- `SecurityError` can be imported from `soweak`.
+- `AuditEvent` records `user_id`, `tenant_id` and `session_id`.
+
+### Changed
+
+- When several rules fire, the strongest action is reported, with all reasons.
+- Scanning a long stream takes time proportional to its length. It used to grow
+  with the square of the length.
+- `CitationRequiredDetector` waits for the end of a stream.
+
+### Packaging
+
+- The release workflow runs the tests, types and lint, and checks that the tag
+  matches the package version, before anything is published.
+- CI also tests the package without any optional dependency, and runs the
+  OpenTelemetry tests, which had always been skipped.
+- Project links point to the repository's current address.
+
 ## [3.11.0] — 2026-05-12
 
 Production-hardening release. Closes every blocking / production-gap

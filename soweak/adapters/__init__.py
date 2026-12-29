@@ -1,11 +1,14 @@
 """Adapters wrap popular LLM clients/frameworks so soweak Pipelines run
 transparently at the relevant boundary.
 
-These are intentionally thin. Each adapter is opt-in via an extras install:
+Each adapter is opt-in via an extras install:
 
-* ``pip install soweak[langchain]`` for :mod:`soweak.adapters.langchain`
 * ``pip install soweak[openai]``    for :mod:`soweak.adapters.openai`
-* ``pip install soweak[google]``    for :mod:`soweak.adapters.gemini`
+* ``pip install soweak[anthropic]`` for :mod:`soweak.adapters.anthropic`
+* ``pip install soweak[genai]``     for :mod:`soweak.adapters.genai`
+* ``pip install soweak[langchain]`` for :mod:`soweak.adapters.langchain`
+* ``pip install soweak[google]``    for :mod:`soweak.adapters.gemini` (the retired
+  ``google-generativeai`` SDK)
 
 Each adapter raises :class:`SecurityError` when the Pipeline blocks.
 """

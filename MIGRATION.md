@@ -2,6 +2,89 @@
 
 Per-version notes for everyone upgrading inside the v3.x line.
 
+## To v3.12
+
+No public name was removed and no signature changed incompatibly. Several
+defenses that silently did nothing now work, so **a policy that let a request
+through before may block or redact it now**. Read this section before you
+upgrade a production service, and replay some recorded traffic if you can.
+
+### Redactions are applied by the adapters
+
+`RedactEnforcer` rules used to have no effect in `SecureOpenAI`,
+`SecureAnthropic`, `SecureGemini` and `guard_runnable`: the decision said
+"redact" and the original text was sent anyway. The redacted text is now what
+the model receives, and what your code receives back.
+
+### The LangChain callback handler blocks
+
+LangChain swallows exceptions from callback handlers unless the handler opts
+in, so `SoweakCallbackHandler` never stopped anything. It does now. It also
+checks tool calls and retrieved documents, not only prompts and replies.
+
+A callback can stop a call but can't edit it. When your policy *redacts*
+something, the handler therefore raises instead of sending the original. Use
+`guard_runnable` in the chain when you want the redacted text to go through.
+
+### More of each request and response is scanned
+
+The adapters now scan content that they used to skip: OpenAI messages whose
+content is a list of parts, tool results, tool calls made by the model (at the
+`TOOL_CALL` boundary), async clients and streams.
+
+### Generation APIs that soweak can't guard are refused
+
+`client.beta`, `messages.stream()` and similar calls used to reach the model
+without any check. They now raise `AttributeError`. If you want to make such a
+call without protection, say so:
+
+```python
+client.unguarded.beta.messages.create(...)
+```
+
+`SecureGemini` refuses `enable_automatic_function_calling` for the same
+reason. `SecureGenAI`, for the current `google-genai` SDK, does support
+automatic function calling and checks every call before it runs.
+
+### Streams are held back slightly
+
+`StreamingPipeline.guard` used to emit text and scan it afterwards. Text is now
+released only after it was scanned, and the last 100 characters are held until
+more text arrives, so a secret split over two chunks is caught before any of it
+is shown. Two things follow:
+
+- Chunk boundaries are not preserved. Don't rely on one output chunk per input
+  chunk.
+- To trade safety for latency, pass a smaller `holdback_chars`.
+
+If a policy has no `STREAM` rules, its `OUTPUT` rules now guard streams too.
+Before, such a stream was not checked at all.
+
+### The strongest decision wins
+
+When several rules fire at a boundary, `decision.action` is the strongest of
+their actions. Before, it was the last one, so a later "warn" could hide an
+earlier "redact". `decision.reason` now joins all the reasons.
+
+### `JsonLinesAuditLog` leaves out the matched text
+
+The log file used to contain the secrets that a DLP rule had just removed from
+the prompt. It now records only their length. To get the old behaviour:
+
+```python
+from soweak import JsonLinesAuditLog
+
+audit = JsonLinesAuditLog("audit.jsonl", record_matched_text=True)
+```
+
+`AuditEvent` has three new fields: `user_id`, `tenant_id` and `session_id`.
+
+### A failing detector is recorded, and can block
+
+An exception in a detector or enforcer still propagates, but it is now written
+to the audit log first. `Pipeline(policy, on_error="block")` turns it into a
+BLOCK decision instead.
+
 ## To v3.11
 
 ### Storage backends now close cleanly (recommended action)
@@ -95,7 +178,7 @@ from soweak.agent import guarded_tool
 rate_store = SqliteWindowStore("/var/lib/soweak/tool-rl.db")
 
 @guarded_tool(scopes=["email:send"], rate_limit_per_minute=5, rate_limit_store=rate_store)
-def send_email(...): ...
+def send_email(to: str, body: str) -> None: ...
 ```
 
 ### Public grounding helpers

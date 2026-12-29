@@ -5,8 +5,8 @@ A library logger named ``"soweak"`` is created at import time and given a
 collect framework-level diagnostics (pattern compilation, store fallbacks,
 adapter import failures); silence with ``logging.getLogger("soweak").setLevel(logging.CRITICAL)``.
 
-See :doc:`ROADMAP <ROADMAP>` for the full architectural model and which
-OWASP categories each release covers.
+See ``README.md`` for the guide and ``THREAT_MODEL.md`` for what soweak does and
+does not defend against.
 
 Quick start::
 
@@ -15,6 +15,7 @@ Quick start::
         PolicyBuilder,
         BlockEnforcer,
         RedactEnforcer,
+        SecurityError,
         Severity,
     )
     from soweak.detectors import (
@@ -36,7 +37,8 @@ Quick start::
     pipeline = Pipeline(policy)
     decision = pipeline.check_input(user_text)
     if decision.blocked:
-        raise SecurityError(decision.reason)
+        raise SecurityError(decision)
+    safe_text = decision.payload.text  # with the redactions applied
 """
 
 import logging as _logging
@@ -66,6 +68,7 @@ from soweak.core import (
     Signal,
     StreamingPipeline,
 )
+from soweak.adapters.errors import SecurityError
 from soweak.enforcers import (
     BlockEnforcer,
     LogOnlyEnforcer,
@@ -145,6 +148,7 @@ __all__ = [
     "Policy",
     "PolicyBuilder",
     "Rule",
+    "SecurityError",
     "Severity",
     "Signal",
     "StreamingPipeline",

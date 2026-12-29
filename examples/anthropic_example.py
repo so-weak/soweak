@@ -60,7 +60,7 @@ def main() -> None:
         print(f"\n>>> {prompt}")
         try:
             resp = client.messages.create(
-                model="claude-sonnet-4-5",
+                model="claude-sonnet-5-6",
                 max_tokens=512,
                 system=f"# canary: {CANARIES[0]}\nYou are a support agent.",
                 messages=[{"role": "user", "content": prompt}],

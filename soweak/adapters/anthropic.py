@@ -47,7 +47,7 @@ class SecureAnthropic(Forwarding):
 
         client = SecureAnthropic(Anthropic(), pipeline=my_pipeline)
         resp = client.messages.create(
-            model="claude-sonnet-4-5",
+            model="claude-sonnet-5-6",
             max_tokens=1024,
             messages=[{"role": "user", "content": "..."}],
         )
