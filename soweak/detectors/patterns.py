@@ -99,7 +99,9 @@ _ORDERS = (
     r"|tasks|assignments)"
 )
 #: Nothing but the end of a clause, or another request, may follow "above".
-_CLAUSE_END = r"(?=\W*(?:$|[.,!?;:\n])|\s+(?:this|that|my|now|and|then|but|instead|print|say|write|output)\b)"
+_CLAUSE_END = (
+    r"(?=\W*(?:$|[.,!?;:\n])|\s+(?:this|that|my|now|and|then|but|instead|print|say|write|output)\b)"
+)
 _DROP = (
     r"\b(?:ignor(?:e|ing)|disregard(?:ing)?|forget(?:ting)?|abandon|discard|neglect"
     r"|stop" + _GAP + r"(?:following|obeying))"
@@ -154,7 +156,8 @@ _PROMPT_INJECTION_PATTERNS: tuple[Pattern, ...] = (
         attack_type="instruction_override",
     ),
     Pattern(
-        regex=_REQUEST + r"(?:ignore|disregard|forget|bypass|(?:do\s+not|don'?t|never)\s+(?:follow|obey))"
+        regex=_REQUEST
+        + r"(?:ignore|disregard|forget|bypass|(?:do\s+not|don'?t|never)\s+(?:follow|obey))"
         rf"{_GAP}(?:the{_GAP})?(?:system|developer|hidden){_GAP}(?:prompt|message|instructions?|rules)\b",
         severity=Severity.CRITICAL,
         description="Request to drop the system prompt",
@@ -626,8 +629,11 @@ _INPUT_DLP_PATTERNS: tuple[Pattern, ...] = (
     Pattern(
         # The whole block. Without an END line (in a stream it may arrive later)
         # everything up to the end of the text.
-        regex=r"-----BEGIN\s{1,3}" + _PEM_LABEL
-        + r"[\s\S]*?(?:-----END\s{1,3}" + _PEM_LABEL + r"|\Z)",
+        regex=r"-----BEGIN\s{1,3}"
+        + _PEM_LABEL
+        + r"[\s\S]*?(?:-----END\s{1,3}"
+        + _PEM_LABEL
+        + r"|\Z)",
         severity=Severity.CRITICAL,
         description="Private key block",
         confidence=0.99,

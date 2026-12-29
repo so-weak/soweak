@@ -203,7 +203,9 @@ def test_is_safe_sql_is_linear(shape, installed: bool, monkeypatch) -> None:
     assert cpu_seconds(partial(is_safe_sql, build(*shape))) < LIMIT_SECONDS
 
 
-@pytest.mark.parametrize("shape", [("", "a"), ("", " "), ("", "ab"), ("", "a b c d e f "), ("", "-")])
+@pytest.mark.parametrize(
+    "shape", [("", "a"), ("", " "), ("", "ab"), ("", "a b c d e f "), ("", "-")]
+)
 def test_repetition_detector_is_linear(shape) -> None:
     detector = RepetitionDetector(window_size=SIZE)
     payload = Payload(Boundary.OUTPUT, text=build(*shape) + "!")

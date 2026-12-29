@@ -349,7 +349,9 @@ _SQL_READINGS: tuple[re.Pattern[str], ...] = tuple(
 
 # The code has quoted passages replaced by '0', '1', ... (same text, same number).
 _FIRST_WORD = re.compile(r"[\s(]*([a-zA-Z]+)")
-_WITH_PARTS = re.compile(r"[()]|\b(?:SELECT|INSERT|UPDATE|DELETE|MERGE|REPLACE|VALUES)\b", re.IGNORECASE)
+_WITH_PARTS = re.compile(
+    r"[()]|\b(?:SELECT|INSERT|UPDATE|DELETE|MERGE|REPLACE|VALUES)\b", re.IGNORECASE
+)
 _DDL_IN_CODE = re.compile(rf"\b(?:{'|'.join(sorted(_DDL))})\s", re.IGNORECASE)
 _CONSTANT = r"(?:\d+(?:\.\d+)?|'\d+')"
 _SUSPICIOUS_IN_CODE = re.compile(
@@ -475,9 +477,7 @@ def html_sanitizer_enforcer(
     """
 
     def _transform(text: str) -> str:
-        return sanitize_html(
-            text, allowed_tags=allowed_tags, allowed_attrs=allowed_attrs
-        )
+        return sanitize_html(text, allowed_tags=allowed_tags, allowed_attrs=allowed_attrs)
 
     return TransformEnforcer(_transform, name=name)
 
