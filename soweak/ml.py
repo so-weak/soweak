@@ -399,7 +399,7 @@ def _parse_score(reply: str) -> float | None:
     several ("not 0.1 but 0.9") the last one counts.
     """
     reply = _SCALE_RE.sub(" ", _OUT_OF_ONE_RE.sub("", reply))
-    for pattern, divisor in zip(_SCORE_RES, (1, 100, 1)):
+    for pattern, divisor in zip(_SCORE_RES, (1, 100, 1), strict=True):
         for line in reply.splitlines():
             scores = [float(n) / divisor for n in pattern.findall(line)]
             scores = [score for score in scores if score <= 1.0]

@@ -103,7 +103,7 @@ class CounterStore(ABC):
         )
         self.reset()
 
-    def close(self) -> None:
+    def close(self) -> None:  # noqa: B027 - optional to override
         """Release any held resources. Default: no-op."""
 
     def __enter__(self) -> CounterStore:
@@ -234,7 +234,7 @@ class SqliteCounterStore(CounterStore):
 
     def __del__(self) -> None:
         # Best-effort: don't rely on this; explicit close() is preferred.
-        try:
+        try:  # noqa: SIM105 - contextlib may be gone at interpreter exit
             self.close()
         except Exception:
             pass
@@ -265,7 +265,7 @@ class WindowStore(ABC):
     @abstractmethod
     def reset(self, key: str | None = None) -> None: ...
 
-    def close(self) -> None:
+    def close(self) -> None:  # noqa: B027 - optional to override
         """Release any held resources. Default: no-op."""
 
     def __enter__(self) -> WindowStore:
@@ -414,7 +414,7 @@ class SqliteWindowStore(WindowStore):
                 self._closed = True
 
     def __del__(self) -> None:
-        try:
+        try:  # noqa: SIM105 - contextlib may be gone at interpreter exit
             self.close()
         except Exception:
             pass
