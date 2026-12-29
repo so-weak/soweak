@@ -276,6 +276,11 @@ def test_html_that_loads_a_remote_resource_is_found(tag):
         "[x](https://docs.example.com\t@evil.com/x 'title')",
         "https://docs.example.com/ok>[x](https://docs.example.com)@evil.com/)",
         "https://docs.example.com/ok`[x](https://docs.example.com)@evil.com/)",
+        # Not links after all: the "](" belongs to something else.
+        "    <base ![x](\nhttps://docs.example.com)@evil.com/x)",
+        "![r]([![x](https://docs.example.com)@evil.com/x)](https://docs.example.com)@evil.com/x)",
+        "<img src=https://docs.example.com\\.evil.com>",
+        '\\<a href="https://docs.example.com">x@evil.com/x</a>',
         # Linkifiers that end the first URL early start again at the second one.
         "https://docs.example.com/ok]:x/https://evil.com/x",
         "https://docs.example.com/ok?u=\xa0a/https://evil.com/x",
@@ -326,6 +331,22 @@ std::vector<std::string> names;  // comment
 def test_ordinary_markdown_is_untouched(images_only):
     assert spans(ORDINARY, images_only=images_only) == []
     assert guard(ORDINARY, images_only=images_only) == ORDINARY
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '<a href="https://docs.example.com">me@docs.example.com</a>',
+        "<a href=https://docs.example.com>me@docs.example.com</a>",
+        "[a](https://docs.example.com)[b.md](https://docs.example.com/b)",
+        "([docs](https://docs.example.com)).",
+        "[docs](https://docs.example.com), [docs](https://docs.example.com): x",
+        "the [docs](https://docs.example.com)'s index",
+        "|[docs](https://docs.example.com)|b.md|",
+    ],
+)
+def test_text_right_after_a_link_is_not_part_of_it(text):
+    assert signals(text) == []
 
 
 def test_any_host_is_allowed_without_a_host_list():
@@ -404,6 +425,7 @@ def test_images_only_removes_reference_images_but_keeps_reference_links():
         "<link rel=stylesheet x <https://evil.com/x>",
         "<link rel=stylesheet x [a](//evil.com/x)",
         "![r][ok]\n\n[r]: //evil.com/x\n```\n[ok]: /ok\n```",
+        "![a][r](t)\n\n[r]: //evil.com/x",
     ],
 )
 def test_images_only_cannot_be_talked_out_of_seeing_an_image(text):

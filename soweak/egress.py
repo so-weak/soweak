@@ -257,9 +257,9 @@ _BARE = re.compile(
 _BARE_AUTHORITY = re.compile(rf"[^ \t\r\n\f\v/?#\\]{{0,{_HEAD}}}")
 _BARE_HOST = re.compile(r"([\w\-]+(?:\.[\w\-]+)*|\[[0-9a-fA-F:.]+\])(:\d+)?")
 _BARE_STOP = re.compile(r"[ \t\r\n\f\v<>\"`|]")
-#: Not every linkifier stops at quotes and ">".
-_LAST_BARE_STOP = re.compile(r"[ \t\r\n\f\v<]")
 _BARE_DELIMITER = re.compile(r"[ \t\r\n\f\v<>\"`|()\[\]]")
+_MORE_HOST = re.compile(r"[.\u3002][\w\-]{2,}(?![\w\-(])")
+_NOT_IN_HOST = re.compile(r"[:<>|^\[\]]")
 #: Linkifiers skip a URL that starts in the middle of a word.
 _WORD = re.compile(r"[\w+.\-\\]")
 #: After these, a second URL is still part of the first ("?next=https://...").
@@ -281,10 +281,10 @@ class _Scanner:
         self.allowlist = allowlist
         self.findings: list[_Finding] = []
         self._bad: list[tuple[int, int]] = []
-        # Allowed targets of links that are certain to be links. Elsewhere a
-        # linkifier may still find another URL in the same text.
+        # Allowed targets of well-formed links and tags: a URL inside one of
+        # them ("?next=https://...") is part of it.
         self._good: list[tuple[int, int]] = []
-        self._syntax_at: dict[int, int] = {}  # where the "](" before such a target is
+        self._in_tag: set[int] = set()  # where such targets in tags start
 
         self._opens: dict[int, int] = {}  # "]" -> its "["
         self._maybe_image: set[int] = set()  # "]" that could close an image
@@ -302,12 +302,11 @@ class _Scanner:
         for finding in self.findings:
             finding.loads = finding.loads or finding.start > self._loads_after
 
-    def _note(self, start: int, end: int, ok: bool, certain_at: int | None = None) -> bool:
+    def _note(self, start: int, end: int, ok: bool, well_formed: bool = False) -> bool:
         if not ok:
             self._bad.append((start, end))
-        elif certain_at is not None:
+        elif well_formed:
             self._good.append((start, end))
-            self._syntax_at[start] = certain_at
         return ok
 
     # --- Markdown ------------------------------------------------------------
@@ -391,7 +390,7 @@ class _Scanner:
                 if "@" in spaced or "&" in spaced:
                     spaced = _ENTITIES_AND_ESCAPES.sub(_decode, spaced)
                     ok = not _SPACED_USERINFO.match(spaced)
-            if self._note(start, end, ok, inline.close if inline.close in links else None):
+            if self._note(start, end, ok, inline.close in links):
                 continue
             image = opened is not None and text[opened - 1 : opened] == "!"
             if not closing or opened is None:
@@ -440,7 +439,9 @@ class _Scanner:
         text = self.text
         closes = dict(self._labels)
         for opened, close in self._labels:
-            if close in links or close in definitions:
+            if close in definitions:
+                continue
+            if close in links and text[opened - 1 : opened] != "]":  # but "[a][b](c)" can use b
                 continue
             if _label(text[opened + 1 : close]) not in bad:
                 continue
@@ -507,7 +508,10 @@ class _Scanner:
             ok = all(_allowed(u, 0, len(u), self.allowlist, False) for u in urls)
             i = bisect_right(tags, match.start(), key=lambda t: t.start) - 1
             tag = tags[i] if i >= 0 and match.start() < tags[i].end else None
-            if self._note(start, end, ok, start if tag is not None and tag.valid else None):
+            in_tag = tag is not None and tag.valid and text[tag.start - 1 : tag.start] != "\\"
+            if self._note(start, end, ok, in_tag):
+                if in_tag:
+                    self._in_tag.add(start)
                 continue
             click = name in _CLICK_ATTRIBUTES or (
                 name == "href" and tag is not None and tag.name in _LINKS
@@ -537,30 +541,25 @@ class _Scanner:
         """
         view, offsets = _resolved(self.text)
         good, bad = _Cover(self._good), _Cover(self._bad)
-        stop, outside = _Next(_LAST_BARE_STOP, view), _Next(_OUTSIDE_URL, view)
-        run_end = 0  # the last URL may reach this far
+        outside = _Next(_OUTSIDE_URL, view)
         for match in _BARE.finditer(view):
             at = match.start()
             start = offsets[at] if offsets else at
             www = match.group().lower() == "www."
             before = view[at - 1 : at]
-            syntax_at = self._syntax_at.get(start)
+            in_tag = start in self._in_tag
             if bad.covers(start):
                 continue
-            if syntax_at is not None:
-                # A URL before the link may have swallowed its "](".
-                if not www and syntax_at >= run_end:
-                    continue
-            elif good.covers(start) and _INSIDE_URL.match(before):
+            if not in_tag and good.covers(start) and _INSIDE_URL.match(before):
                 continue
-            run_end = stop.after(at)
-            run_end = offsets[run_end] if offsets else run_end
+            # The target of a link is looked at again: the "](" in front of it
+            # may belong to something else, and then this is a URL in the text.
             host_at = at if www else match.end()
-            host_end = self._bare_host(view, host_at, match.group(1))
+            host_end = self._bare_host(view, host_at, match.group(1), in_tag)
             if offsets and host_end is not None and (raw := _BARE.match(self.text, start)):
                 # Other linkifiers look at the text as it is written.
                 raw_at = start if raw.group().lower() == "www." else raw.end()
-                if self._bare_host(self.text, raw_at, raw.group(1)) is None:
+                if self._bare_host(self.text, raw_at, raw.group(1), in_tag) is None:
                     host_end = None
             if host_end is None:
                 end = _bare_end(view, at)
@@ -572,10 +571,12 @@ class _Scanner:
                 host_end = outside.after(host_end)
             good.add(start, offsets[host_end] if offsets else host_end)
 
-    def _bare_host(self, view: str, at: int, scheme: str | None) -> int | None:
+    def _bare_host(self, view: str, at: int, scheme: str | None, in_tag: bool) -> int | None:
         """The end of the host at ``at`` if it is allowed."""
         found = _BARE_AUTHORITY.match(view, at)
         authority = found.group() if found else ""
+        if in_tag:
+            authority = _TAG_SYNTAX.split(authority, maxsplit=1)[0]
         match = _BARE_HOST.match(authority)
         if match is None or len(authority) == _HEAD:
             return None
@@ -589,7 +590,7 @@ class _Scanner:
         ):
             rest = rest[:tag]
         rest = unicodedata.normalize("NFKC", rest)
-        if "@" in rest or re.search(r"[.\u3002][\w\-]{2,}(?![\w\-(])", rest.split(":")[0]):
+        if "@" in rest or _MORE_HOST.search(_NOT_IN_HOST.split(rest)[0]):
             return None
         schemes = (scheme,) if scheme else ("https", "http")
         if any(_is_safe(self.allowlist, f"{s}://{host}{port}/") for s in schemes):
