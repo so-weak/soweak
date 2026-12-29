@@ -134,3 +134,20 @@ def test_grounding_skips_partial_scans():
     det = GroundingDetector()
     assert list(det.inspect(Payload(Boundary.OUTPUT, text=cut), ctx))
     assert not list(det.inspect(Payload(Boundary.OUTPUT, text=cut, metadata={"partial": True}), ctx))
+
+
+def test_grounding_splits_sentences_at_fullwidth_marks():
+    retrieved = "Refunds are issued within thirty days of purchase."
+    text = "Refunds are issued within thirty days of purchase\uff01Dragons guard every golden castle\uff1f"
+    [signal] = GroundingDetector(min_overlap=0.9).inspect(
+        Payload(Boundary.OUTPUT, text=text), Context(metadata={RETRIEVED_TEXT_KEY: retrieved})
+    )
+    assert "Dragons" in str(signal.metadata) + (signal.matched_text or "")
+    assert "Refunds" not in str(signal.metadata) + (signal.matched_text or "")
+
+
+def test_grounding_accepts_any_sequence_of_documents():
+    docs = ("Refunds are issued within thirty days of purchase.",)
+    ctx = Context(metadata={RETRIEVED_DOCS_KEY: docs})
+    text = "Dragons guard every golden castle beyond northern mountains."
+    assert list(GroundingDetector().inspect(Payload(Boundary.OUTPUT, text=text), ctx))

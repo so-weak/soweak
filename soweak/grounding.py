@@ -18,8 +18,9 @@ The grounding detector reads the retrieval context from
 from __future__ import annotations
 
 import re
-from typing import Any, Iterable, Iterator
+from typing import Iterable, Iterator
 
+from soweak.core.content import join_documents
 from soweak.core.detector import Detector, Signal
 from soweak.core.types import Boundary, Context, OwaspCategory, Payload, Severity
 
@@ -88,8 +89,8 @@ _TOKEN_RE = re.compile(r"\b\w{3,}\b", re.UNICODE)
 # (CJK 。, fullwidth ! ?, Arabic ؟, Urdu ۔). CJK scripts typically don't
 # separate sentences with whitespace, so we match each sentence as a span
 # of non-terminator characters followed by an optional terminator.
-_TERMINATOR_CLASS = r"[.!?。!?؟۔]"
-_SENTENCE_RE = re.compile(rf"[^.!?。!?؟۔]+{_TERMINATOR_CLASS}?", re.UNICODE)
+_TERMINATORS = ".!?\u3002\uff01\uff1f\uff61\u061f\u06d4"
+_SENTENCE_RE = re.compile(rf"[^{_TERMINATORS}]+[{_TERMINATORS}]?")
 _STOPWORDS = frozenset(
     {
         "this",
@@ -148,7 +149,7 @@ def gather_retrieval(ctx: Context) -> str:
     """Pull retrieval context out of ``ctx.metadata``.
 
     Reads ``retrieved_text`` (a single string) first, then
-    ``retrieved_documents`` (a list of doc-shaped values; supports plain
+    ``retrieved_documents`` (a list or tuple of doc-shaped values; supports plain
     strings, dicts with ``text`` / ``page_content`` / ``content`` /
     ``body`` keys, and objects exposing ``page_content`` / ``text``
     attributes — the same conventions used by :mod:`soweak.rag`).
@@ -157,22 +158,8 @@ def gather_retrieval(ctx: Context) -> str:
     if isinstance(direct, str) and direct:
         return direct
     docs = ctx.metadata.get(RETRIEVED_DOCS_KEY)
-    if isinstance(docs, list):
-        parts: list[str] = []
-        for d in docs:
-            if isinstance(d, str):
-                parts.append(d)
-            elif isinstance(d, dict):
-                for k in ("text", "page_content", "content", "body"):
-                    v = d.get(k)
-                    if isinstance(v, str):
-                        parts.append(v)
-                        break
-            else:
-                v = getattr(d, "page_content", None) or getattr(d, "text", None)
-                if isinstance(v, str):
-                    parts.append(v)
-        return "\n\n".join(parts)
+    if isinstance(docs, (list, tuple)):
+        return join_documents(list(docs))
     return ""
 
 

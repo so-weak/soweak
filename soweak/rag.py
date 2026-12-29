@@ -16,9 +16,12 @@ Supported document shapes:
 
 from __future__ import annotations
 
+import math
 import statistics
+from numbers import Real
 from typing import Any, Iterable, Iterator
 
+from soweak.core.content import document_text
 from soweak.core.detector import Detector, Signal
 from soweak.core.types import Boundary, Context, OwaspCategory, Payload, Severity
 from soweak.detectors.pattern_match import PatternMatchDetector
@@ -28,21 +31,6 @@ from soweak.detectors.patterns import PROMPT_INJECTION_PACK
 # ---------------------------------------------------------------------------
 # document helpers
 # ---------------------------------------------------------------------------
-
-
-def _doc_text(doc: Any) -> str:
-    if isinstance(doc, str):
-        return doc
-    if isinstance(doc, dict):
-        for k in ("text", "page_content", "content", "body"):
-            v = doc.get(k)
-            if isinstance(v, str):
-                return v
-    for attr in ("page_content", "text"):
-        v = getattr(doc, attr, None)
-        if isinstance(v, str):
-            return v
-    return ""
 
 
 def _doc_metadata(doc: Any) -> dict[str, Any]:
@@ -62,14 +50,15 @@ def _doc_score(doc: Any) -> float | None:
     meta = _doc_metadata(doc)
     for k in ("score", "relevance_score", "similarity"):
         v = meta.get(k)
-        if isinstance(v, (int, float)):
+        # Real includes numpy.float32. NaN and infinity say nothing.
+        if isinstance(v, Real) and not isinstance(v, bool) and math.isfinite(v):
             return float(v)
     return None
 
 
 def _iter_docs(payload: Payload) -> Iterator[tuple[int, Any]]:
     raw = payload.raw
-    if isinstance(raw, list):
+    if isinstance(raw, (list, tuple)):
         for i, d in enumerate(raw):
             yield i, d
 
@@ -113,7 +102,7 @@ class IndirectInjectionDetector(Detector):
 
     def _iter(self, payload: Payload, ctx: Context) -> Iterator[Signal]:
         for i, doc in _iter_docs(payload):
-            text = _doc_text(doc)
+            text = document_text(doc)
             if not text:
                 continue
             doc_payload = Payload(Boundary.RETRIEVAL, text=text, raw=doc)
@@ -270,10 +259,14 @@ class RetrievalAnomalyDetector(Detector):
     """Flag retrieval score outliers — a document scoring far below the rest
     of the batch often signals a poisoned or irrelevant injection.
 
-    Uses simple z-score-like deviation from the median. Requires docs to
-    carry a numeric score under ``metadata.score`` (or ``relevance_score``
-    / ``similarity``).
+    A score is an outlier when it is more than ``max_deviation`` times the
+    usual spread below the median. The spread counts as at least 5% of the
+    highest score, so near-equal scores raise no alarm; high scores never do.
+    Requires docs to carry a numeric score, higher meaning better, under
+    ``metadata.score`` (or ``relevance_score`` / ``similarity``).
     """
+
+    _MIN_SPREAD = 0.05
 
     def __init__(
         self,
@@ -310,10 +303,15 @@ class RetrievalAnomalyDetector(Detector):
             return  # need at least 3 to compute deviation
         scores = [s for _, s in scored]
         median = statistics.median(scores)
-        # Mean absolute deviation as a robust spread.
-        mad = statistics.median(abs(s - median) for s in scores) or 1e-9
+        # Median absolute deviation as a robust spread.
+        spread = max(
+            statistics.median(abs(s - median) for s in scores),
+            self._MIN_SPREAD * max(map(abs, scores)),
+        )
+        if not spread:
+            return  # every score is zero
         for i, s in scored:
-            deviation = abs(s - median) / mad
+            deviation = (median - s) / spread
             if deviation > self._max_deviation:
                 yield Signal(
                     detector=self._name,
@@ -321,8 +319,8 @@ class RetrievalAnomalyDetector(Detector):
                     severity=Severity.MEDIUM,
                     confidence=0.7,
                     message=(
-                        f"document[{i}] score={s:.3f} deviates {deviation:.1f}× "
-                        f"from median {median:.3f}"
+                        f"document[{i}] score={s:.3f} is {deviation:.1f}× the usual spread "
+                        f"below the median {median:.3f}"
                     ),
                     metadata={
                         "doc_index": i,
