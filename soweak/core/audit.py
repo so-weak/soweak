@@ -41,12 +41,18 @@ class AuditEvent:
     decision: Decision
     timestamp: datetime = field(default_factory=_utcnow)
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, record_matched_text: bool = True) -> dict[str, Any]:
+        """Return a JSON-ready dict.
+
+        With ``record_matched_text=False`` the matched text is replaced by its
+        length and scrubbed from messages and metadata, so the audit trail
+        doesn't become a second copy of the secrets it reports.
+        """
         return {
             "timestamp": self.timestamp.isoformat(),
             "request_id": self.request_id,
             "boundary": self.boundary.value,
-            "signals": [_signal_to_dict(s) for s in self.signals],
+            "signals": [_signal_to_dict(s, record_matched_text) for s in self.signals],
             "decision": {
                 "action": self.decision.action.value,
                 "reason": self.decision.reason,
@@ -54,15 +60,26 @@ class AuditEvent:
             },
         }
 
-    def to_json(self) -> str:
-        return json.dumps(self.to_dict(), default=str, ensure_ascii=False)
+    def to_json(self, record_matched_text: bool = True) -> str:
+        return json.dumps(self.to_dict(record_matched_text), default=str, ensure_ascii=False)
 
 
-def _signal_to_dict(s: Signal) -> dict[str, Any]:
+def _signal_to_dict(s: Signal, record_matched_text: bool = True) -> dict[str, Any]:
     d = asdict(s)
     d["category"] = s.category.value
     d["severity"] = s.severity.label
+    if record_matched_text or not s.matched_text:
+        return d
+    d["matched_text"] = None
+    # Length only: a hash of a low-entropy value such as an SSN is reversible.
+    d["matched_length"] = len(s.matched_text)
+    d["message"] = _withhold(d["message"], s.matched_text)
+    d["metadata"] = {k: _withhold(v, s.matched_text) for k, v in d["metadata"].items()}
     return d
+
+
+def _withhold(value: Any, secret: str) -> Any:
+    return value.replace(secret, "[withheld]") if isinstance(value, str) else value
 
 
 class AuditLog(ABC):
@@ -134,16 +151,20 @@ class JsonLinesAuditLog(AuditLog):
     Holds the file handle open for the lifetime of the log (rather than
     re-opening per record). Thread-safe. Always call :meth:`close` (or use
     as a context manager) to release the descriptor cleanly.
+
+    Matched text is withheld by default because it is usually the very secret
+    that was detected. Pass ``record_matched_text=True`` to keep it.
     """
 
-    def __init__(self, path: str | Path) -> None:
+    def __init__(self, path: str | Path, record_matched_text: bool = False) -> None:
         self.path = Path(path)
+        self._record_text = record_matched_text
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._lock = threading.Lock()
         self._fh: IO[str] | None = self.path.open("a", encoding="utf-8")
 
     def record(self, event: AuditEvent) -> None:
-        line = event.to_json()
+        line = event.to_json(record_matched_text=self._record_text)
         with self._lock:
             if self._fh is None:
                 raise RuntimeError("JsonLinesAuditLog is closed")

@@ -17,14 +17,50 @@ Two execution surfaces:
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
-from typing import Any, AsyncIterator
+from collections.abc import AsyncIterator, Iterator
+from dataclasses import dataclass, replace
+from typing import Any
 
 from soweak.core.audit import AuditEvent, AuditLog
 from soweak.core.detector import Signal
 from soweak.core.enforcer import Action, Decision
 from soweak.core.policy import Policy
 from soweak.core.types import Boundary, Context, Payload
+
+
+#: Weakest to strongest. A pipeline run reports the strongest action any rule took.
+_ACTION_RANK: dict[Action, int] = {
+    Action.ALLOW: 0,
+    Action.WARN: 1,
+    Action.TRANSFORM: 2,
+    Action.REDACT: 3,
+    Action.REQUIRE_APPROVAL: 4,
+    Action.BLOCK: 5,
+}
+
+
+def _combine(payload: Payload, decisions: list[Decision], signals: list[Signal]) -> Decision:
+    """Merge per-rule decisions into one that reports the strongest action.
+
+    Taking the last rule's decision instead would let a trailing log-only rule
+    turn an earlier REDACT or REQUIRE_APPROVAL into ALLOW.
+    """
+    if not decisions:
+        return Decision.allow(payload)
+    action = max((d.action for d in decisions), key=_ACTION_RANK.__getitem__)
+    deciding = [d for d in decisions if d.action is action]
+    metadata: dict[str, Any] = {}
+    for d in decisions:
+        metadata.update(d.metadata)
+    for d in deciding:
+        metadata.update(d.metadata)
+    return Decision(
+        action=action,
+        payload=payload,
+        signals=list(signals),
+        reason="; ".join(d.reason for d in deciding if d.reason),
+        metadata=metadata,
+    )
 
 
 @dataclass
@@ -34,45 +70,56 @@ class Pipeline:
     A Pipeline is stateless apart from its policy and audit sink. Construct
     once at app startup, then call ``check_*`` helpers (or the lower-level
     ``run``) from anywhere in your code.
+
+    ``on_error`` decides what happens when a detector or enforcer raises:
+    ``"raise"`` (default) propagates the exception, ``"block"`` returns a BLOCK
+    decision. Both are audited as a BLOCK; an error never becomes an ALLOW.
     """
 
     policy: Policy
     audit: AuditLog | None = None
-    _last_signals: list[Signal] = field(default_factory=list, init=False, repr=False)
+    on_error: str = "raise"
+
+    def __post_init__(self) -> None:
+        if self.on_error not in ("raise", "block"):
+            raise ValueError(f"on_error must be 'raise' or 'block', got {self.on_error!r}")
 
     def run(self, payload: Payload, ctx: Context | None = None) -> Decision:
         """Execute all rules attached to this payload's boundary.
 
         Rules are executed in declaration order. Each rule's enforcer receives
         only that rule's signals; if any rule blocks, the pipeline
-        short-circuits. The returned Decision aggregates signals from every
-        rule that ran.
+        short-circuits. The returned Decision carries the strongest action any
+        rule took, the final payload, and the signals from every rule that ran.
         """
         ctx = ctx or Context()
         boundary = payload.boundary  # capture before enforcers mutate payload
-        rules = self.policy.for_boundary(boundary)
-        all_signals: list[Signal] = []
+        signals: list[Signal] = []
+        decisions: list[Decision] = []
 
-        if not rules:
-            decision = Decision.allow(payload)
-            self._emit(ctx, boundary, all_signals, decision)
-            return decision
-
-        last_decision: Decision | None = None
-        for rule in rules:
-            rule_signals: list[Signal] = []
-            for det in rule.detectors:
-                rule_signals.extend(det.inspect(payload, ctx))
-            decision = rule.enforcer.decide(payload, rule_signals, ctx)
-            all_signals.extend(rule_signals)
+        for rule in self.policy.for_boundary(boundary):
+            stage = f"rule {rule.name!r}"
+            try:
+                rule_signals: list[Signal] = []
+                for det in rule.detectors:
+                    stage = f"detector {det.name!r}"
+                    rule_signals.extend(det.inspect(payload, ctx))
+                stage = f"enforcer {rule.enforcer.name!r}"
+                decision = rule.enforcer.decide(payload, rule_signals, ctx)
+            except Exception as e:
+                failed = _failure(payload, signals, stage, e)
+                self._emit(ctx, boundary, signals, failed)
+                if self.on_error == "raise":
+                    raise
+                return failed
+            signals.extend(rule_signals)
             payload = decision.payload  # allow redact/transform to carry forward
-            last_decision = decision
-            if decision.action == Action.BLOCK:
+            decisions.append(decision)
+            if decision.action is Action.BLOCK:
                 break
 
-        assert last_decision is not None
-        final = replace(last_decision, signals=list(all_signals))
-        self._emit(ctx, boundary, all_signals, final)
+        final = _combine(payload, decisions, signals)
+        self._emit(ctx, boundary, signals, final)
         return final
 
     # ----- async surface -----------------------------------------------------
@@ -87,29 +134,32 @@ class Pipeline:
         """
         ctx = ctx or Context()
         boundary = payload.boundary  # capture before enforcers mutate payload
-        rules = self.policy.for_boundary(boundary)
-        all_signals: list[Signal] = []
+        signals: list[Signal] = []
+        decisions: list[Decision] = []
 
-        if not rules:
-            decision = Decision.allow(payload)
-            await self._aemit(ctx, boundary, all_signals, decision)
-            return decision
-
-        last_decision: Decision | None = None
-        for rule in rules:
-            rule_signals: list[Signal] = []
-            for det in rule.detectors:
-                rule_signals.extend(await det.ainspect(payload, ctx))
-            decision = await rule.enforcer.adecide(payload, rule_signals, ctx)
-            all_signals.extend(rule_signals)
+        for rule in self.policy.for_boundary(boundary):
+            stage = f"rule {rule.name!r}"
+            try:
+                rule_signals: list[Signal] = []
+                for det in rule.detectors:
+                    stage = f"detector {det.name!r}"
+                    rule_signals.extend(await det.ainspect(payload, ctx))
+                stage = f"enforcer {rule.enforcer.name!r}"
+                decision = await rule.enforcer.adecide(payload, rule_signals, ctx)
+            except Exception as e:
+                failed = _failure(payload, signals, stage, e)
+                await self._aemit(ctx, boundary, signals, failed)
+                if self.on_error == "raise":
+                    raise
+                return failed
+            signals.extend(rule_signals)
             payload = decision.payload
-            last_decision = decision
-            if decision.action == Action.BLOCK:
+            decisions.append(decision)
+            if decision.action is Action.BLOCK:
                 break
 
-        assert last_decision is not None
-        final = replace(last_decision, signals=list(all_signals))
-        await self._aemit(ctx, boundary, all_signals, final)
+        final = _combine(payload, decisions, signals)
+        await self._aemit(ctx, boundary, signals, final)
         return final
 
     async def acheck_input(
@@ -238,6 +288,11 @@ class Pipeline:
         )
 
 
+def _failure(payload: Payload, signals: list[Signal], stage: str, error: Exception) -> Decision:
+    # Only the exception type: its message may quote the payload.
+    return Decision.block(payload, signals, reason=f"{stage} failed: {type(error).__name__}")
+
+
 def _doc_text(doc: Any) -> str:
     if isinstance(doc, str):
         return doc
@@ -257,65 +312,142 @@ def _doc_text(doc: Any) -> str:
 # ---------------------------------------------------------------------------
 
 
+class _StreamBuffer:
+    """Tracks what a guarded stream has received, scanned and released."""
+
+    def __init__(self, scan_every: int, holdback: int) -> None:
+        self._scan_every = scan_every
+        self._holdback = holdback
+        self._raw = ""
+        self._scanned = 0
+        self._released = ""
+
+    def add(self, chunk: str) -> str | None:
+        """Buffer ``chunk``; return the text to scan if a scan is now due."""
+        self._raw += chunk
+        return self._raw if len(self._raw) - self._scanned >= self._scan_every else None
+
+    def pending(self) -> str | None:
+        """The text for the final scan, or None if the stream was empty."""
+        return self._raw or None
+
+    def accept(self, decision: Decision, final: bool = False) -> str:
+        """Return the newly releasable text, or raise if the stream must stop."""
+        from soweak.adapters.errors import SecurityError
+
+        if not decision.allowed:
+            raise SecurityError(decision)
+        self._scanned = len(self._raw)
+        text = decision.payload.text
+        if not text.startswith(self._released):
+            # The policy rewrote text the consumer already has; it can't be
+            # taken back, so stop rather than pretend it was redacted.
+            raise SecurityError(
+                replace(
+                    decision,
+                    action=Action.BLOCK,
+                    reason="a match reached text that was already released; "
+                    "increase holdback_chars",
+                )
+            )
+        end = len(text) if final else max(len(self._released), len(text) - self._holdback)
+        out = text[len(self._released) : end]
+        self._released = text[:end]
+        return out
+
+
 @dataclass
 class StreamingPipeline:
-    """Guard an async stream of text chunks (e.g. an LLM streaming response).
+    """Guard a stream of text chunks (e.g. an LLM streaming response).
 
-    Wraps a :class:`Pipeline` and re-runs its :attr:`Boundary.STREAM` (or
-    :attr:`Boundary.OUTPUT` as a fallback) rules over a sliding buffer of the
-    received output. The buffer is scanned every ``scan_every_chars`` newly
-    arrived characters and once more on stream completion.
+    Runs the wrapped :class:`Pipeline`'s :attr:`Boundary.STREAM` rules over the
+    text received so far, every ``scan_every_chars`` new characters and once
+    more when the stream ends. If the policy has no STREAM rules, its
+    :attr:`Boundary.OUTPUT` rules are used instead.
 
-    On a BLOCK decision, :meth:`guard` raises
+    Text is released only after it has been scanned, and the last
+    ``holdback_chars`` characters are kept back until more text arrives, so a
+    secret split across chunks is caught before any of it is shown. Redactions
+    and transforms are applied to the released text. Chunk boundaries are
+    therefore not preserved.
+
+    On a BLOCK (or REQUIRE_APPROVAL) decision, the guard raises
     :class:`soweak.adapters.errors.SecurityError` and stops consuming the
-    source iterator. The exception carries the offending Decision (with all
-    signals and the boundary).
+    source. The exception carries the offending Decision.
 
     Example::
 
-        pipeline = StreamingPipeline(my_pipeline, scan_every_chars=200)
+        stream = StreamingPipeline(my_pipeline, scan_every_chars=200)
 
         async def safe_stream():
-            async for chunk in pipeline.guard(llm.astream(prompt), ctx):
-                yield chunk
+            async for text in stream.guard(llm.astream(prompt), ctx):
+                yield text
     """
 
     pipeline: Pipeline
     scan_every_chars: int = 200
     boundary: Boundary = Boundary.STREAM
+    holdback_chars: int = 100
+
+    def __post_init__(self) -> None:
+        if self.scan_every_chars < 1:
+            raise ValueError("scan_every_chars must be positive")
+        if self.holdback_chars < 0:
+            raise ValueError("holdback_chars must not be negative")
+
+    def _active_boundary(self) -> Boundary | None:
+        """The boundary whose rules apply, or None when there are no rules."""
+        for boundary in (self.boundary, Boundary.OUTPUT):
+            if self.pipeline.policy.for_boundary(boundary):
+                return boundary
+        return None
 
     async def guard(
         self,
         chunks: AsyncIterator[str],
         ctx: Context | None = None,
     ) -> AsyncIterator[str]:
-        """Yield each chunk after the buffer-so-far has been scanned.
-
-        Yields strings. Raises ``SecurityError`` on block.
-        """
-        from soweak.adapters.errors import SecurityError
-
+        """Yield scanned text from an async stream. Raises ``SecurityError`` on block."""
         ctx = ctx or Context()
-        buffer: list[str] = []
-        last_scan_len = 0
+        boundary = self._active_boundary()
+        buffer = _StreamBuffer(self.scan_every_chars, self.holdback_chars)
         async for chunk in chunks:
             if not chunk:
                 continue
-            buffer.append(chunk)
-            current = "".join(buffer)
-            if len(current) - last_scan_len >= self.scan_every_chars:
-                decision = await self.pipeline.arun(
-                    Payload(self.boundary, text=current), ctx
-                )
-                if decision.blocked:
-                    raise SecurityError(decision)
-                last_scan_len = len(current)
-            yield chunk
-        # Final scan in case the stream ended below the scan threshold.
-        final = "".join(buffer)
-        if len(final) > last_scan_len:
-            decision = await self.pipeline.arun(
-                Payload(self.boundary, text=final), ctx
-            )
-            if decision.blocked:
-                raise SecurityError(decision)
+            if boundary is None:
+                yield chunk
+                continue
+            due = buffer.add(chunk)
+            if due is not None:
+                out = buffer.accept(await self.pipeline.arun(Payload(boundary, text=due), ctx))
+                if out:
+                    yield out
+        rest = buffer.pending()
+        if boundary is not None and rest is not None:
+            decision = await self.pipeline.arun(Payload(boundary, text=rest), ctx)
+            out = buffer.accept(decision, final=True)
+            if out:
+                yield out
+
+    def guard_sync(self, chunks: Iterator[str], ctx: Context | None = None) -> Iterator[str]:
+        """Synchronous variant of :meth:`guard`."""
+        ctx = ctx or Context()
+        boundary = self._active_boundary()
+        buffer = _StreamBuffer(self.scan_every_chars, self.holdback_chars)
+        for chunk in chunks:
+            if not chunk:
+                continue
+            if boundary is None:
+                yield chunk
+                continue
+            due = buffer.add(chunk)
+            if due is not None:
+                out = buffer.accept(self.pipeline.run(Payload(boundary, text=due), ctx))
+                if out:
+                    yield out
+        rest = buffer.pending()
+        if boundary is not None and rest is not None:
+            decision = self.pipeline.run(Payload(boundary, text=rest), ctx)
+            out = buffer.accept(decision, final=True)
+            if out:
+                yield out

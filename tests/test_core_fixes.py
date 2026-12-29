@@ -1,0 +1,298 @@
+"""Regression tests for the core engine: enforcers, pipeline, streaming, audit."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from soweak import (
+    Action,
+    BlockEnforcer,
+    Boundary,
+    Context,
+    Decision,
+    Detector,
+    Enforcer,
+    InMemoryAuditLog,
+    JsonLinesAuditLog,
+    LogOnlyEnforcer,
+    OwaspCategory,
+    Payload,
+    Pipeline,
+    PolicyBuilder,
+    RedactEnforcer,
+    Severity,
+    Signal,
+    StreamingPipeline,
+)
+from soweak.adapters.errors import SecurityError
+from soweak.detectors import CanaryDetector, input_dlp_detector
+
+SECRET = "AKIAIOSFODNN7EXAMPLE"
+CANARY = "x7K2-PRODSEC-9F4E"
+
+
+def _signal(span: tuple[int, int], severity: Severity = Severity.HIGH) -> Signal:
+    return Signal("t", OwaspCategory.LLM02_SENSITIVE_INFO, severity, span=span)
+
+
+def _redact(text: str, *spans: tuple[int, int]) -> str:
+    payload = Payload(Boundary.INPUT, text=text)
+    return RedactEnforcer().decide(payload, [_signal(s) for s in spans], Context()).payload.text
+
+
+# ---------------------------------------------------------------------------
+# RedactEnforcer
+# ---------------------------------------------------------------------------
+
+
+def test_redact_nested_spans_do_not_leak_the_tail_of_the_outer_span() -> None:
+    text = "key=SECRETSECRETSECRETSECRET end"
+    assert _redact(text, (4, 28), (6, 9)) == "key=[REDACTED] end"
+
+
+def test_redact_partially_overlapping_spans_do_not_eat_neighbouring_text() -> None:
+    assert _redact("aa0123456789012345678901234bb", (2, 20), (10, 27)) == "aa[REDACTED]bb"
+
+
+def test_redact_duplicate_spans_are_replaced_once() -> None:
+    assert _redact("xxSECRETyy", (2, 8), (2, 8)) == "xx[REDACTED]yy"
+
+
+def test_redact_adjacent_spans_stay_separate() -> None:
+    assert _redact("ABCDEF", (0, 3), (3, 6)) == "[REDACTED][REDACTED]"
+
+
+# ---------------------------------------------------------------------------
+# Pipeline action aggregation
+# ---------------------------------------------------------------------------
+
+
+class _ApprovalEnforcer(Enforcer):
+    @property
+    def name(self) -> str:
+        return "approval"
+
+    def decide(self, payload: Payload, signals: list[Signal], ctx: Context) -> Decision:
+        return Decision(Action.REQUIRE_APPROVAL, payload, list(signals), reason="needs a human")
+
+
+def _redact_then_log() -> Pipeline:
+    return Pipeline(
+        PolicyBuilder()
+        .on_input("dlp")
+        .detect(input_dlp_detector())
+        .enforce(RedactEnforcer())
+        .on_input("log")
+        .enforce(LogOnlyEnforcer())
+        .build()
+    )
+
+
+def test_redaction_is_still_reported_when_a_later_rule_allows() -> None:
+    decision = _redact_then_log().check_input(f"key {SECRET}")
+    assert decision.action is Action.REDACT
+    assert "redacted" in decision.reason
+    assert SECRET not in decision.payload.text
+
+
+async def test_async_redaction_is_still_reported_when_a_later_rule_allows() -> None:
+    decision = await _redact_then_log().acheck_input(f"key {SECRET}")
+    assert decision.action is Action.REDACT
+
+
+def test_require_approval_is_not_hidden_by_a_later_rule() -> None:
+    pipeline = Pipeline(
+        PolicyBuilder()
+        .on_input("approval")
+        .enforce(_ApprovalEnforcer())
+        .on_input("log")
+        .enforce(LogOnlyEnforcer())
+        .build()
+    )
+    decision = pipeline.check_input("hi")
+    assert decision.action is Action.REQUIRE_APPROVAL
+    assert not decision.allowed
+
+
+def test_block_after_approval_wins() -> None:
+    pipeline = Pipeline(
+        PolicyBuilder()
+        .on_input("approval")
+        .enforce(_ApprovalEnforcer())
+        .on_input("block")
+        .detect(input_dlp_detector())
+        .enforce(BlockEnforcer())
+        .build()
+    )
+    assert pipeline.check_input(SECRET).blocked
+
+
+# ---------------------------------------------------------------------------
+# Detector failures are audited, and never turn into an ALLOW
+# ---------------------------------------------------------------------------
+
+
+class _BrokenDetector(Detector):
+    @property
+    def name(self) -> str:
+        return "broken"
+
+    @property
+    def category(self) -> OwaspCategory:
+        return OwaspCategory.LLM01_PROMPT_INJECTION
+
+    def inspect(self, payload: Payload, ctx: Context) -> list[Signal]:
+        raise RuntimeError("model server down")
+
+
+def _broken(**kwargs: Any) -> Pipeline:
+    return Pipeline(
+        PolicyBuilder().on_input("r").detect(_BrokenDetector()).enforce(BlockEnforcer()).build(),
+        **kwargs,
+    )
+
+
+def test_detector_error_raises_by_default_and_is_audited() -> None:
+    audit = InMemoryAuditLog()
+    with pytest.raises(RuntimeError, match="model server down"):
+        _broken(audit=audit).check_input("hi")
+    assert [e.decision.action for e in audit.events] == [Action.BLOCK]
+    assert "broken" in audit.events[0].decision.reason
+
+
+def test_detector_error_can_block_instead_of_raising() -> None:
+    decision = _broken(on_error="block").check_input("hi")
+    assert decision.blocked
+    assert "broken" in decision.reason
+
+
+async def test_async_detector_error_can_block_instead_of_raising() -> None:
+    assert (await _broken(on_error="block").acheck_input("hi")).blocked
+
+
+def test_on_error_rejects_unknown_values() -> None:
+    with pytest.raises(ValueError, match="on_error"):
+        _broken(on_error="ignore")
+
+
+# ---------------------------------------------------------------------------
+# StreamingPipeline
+# ---------------------------------------------------------------------------
+
+
+async def _chunks(*parts: str) -> AsyncIterator[str]:
+    for part in parts:
+        yield part
+
+
+async def _collect(stream: AsyncIterator[str]) -> tuple[str, SecurityError | None]:
+    out: list[str] = []
+    try:
+        async for chunk in stream:
+            out.append(chunk)
+    except SecurityError as e:
+        return "".join(out), e
+    return "".join(out), None
+
+
+def _output_canary() -> Pipeline:
+    return Pipeline(
+        PolicyBuilder()
+        .on_output()
+        .detect(CanaryDetector(tokens=[CANARY]))
+        .enforce(BlockEnforcer())
+        .build()
+    )
+
+
+async def test_stream_falls_back_to_output_rules() -> None:
+    """The README pairs an on_output policy with StreamingPipeline."""
+    _, error = await _collect(StreamingPipeline(_output_canary()).guard(_chunks("x ", CANARY)))
+    assert error is not None
+
+
+async def test_stream_never_releases_text_before_it_was_scanned() -> None:
+    seen, error = await _collect(
+        StreamingPipeline(_output_canary(), scan_every_chars=500).guard(
+            _chunks("the code is ", CANARY, " ok")
+        )
+    )
+    assert error is not None
+    assert CANARY not in seen
+
+
+async def test_stream_catches_a_secret_split_across_scans() -> None:
+    parts = [f"pad {i} " for i in range(5)] + list(CANARY) + [" tail"]
+    seen, error = await _collect(
+        StreamingPipeline(_output_canary(), scan_every_chars=4, holdback_chars=32).guard(
+            _chunks(*parts)
+        )
+    )
+    assert error is not None
+    assert CANARY[:6] not in seen
+
+
+async def test_stream_applies_redaction() -> None:
+    pipeline = Pipeline(
+        PolicyBuilder()
+        .on_output()
+        .detect(input_dlp_detector())
+        .enforce(RedactEnforcer(min_severity=Severity.HIGH))
+        .build()
+    )
+    text = f"your key is {SECRET} and that is all, thanks for asking."
+    seen, error = await _collect(
+        StreamingPipeline(pipeline, scan_every_chars=5, holdback_chars=40).guard(_chunks(*text))
+    )
+    assert error is None
+    assert seen == text.replace(SECRET, "[REDACTED]")
+
+
+async def test_stream_clean_text_is_unchanged() -> None:
+    text = "hello world, " * 60
+    seen, error = await _collect(StreamingPipeline(_output_canary()).guard(_chunks(*text)))
+    assert (seen, error) == (text, None)
+
+
+def test_sync_stream_guard_blocks_and_redacts() -> None:
+    stream = StreamingPipeline(_output_canary())
+    assert "".join(stream.guard_sync(iter(["a", "b"]))) == "ab"
+    with pytest.raises(SecurityError):
+        list(stream.guard_sync(iter(["a ", CANARY])))
+
+
+# ---------------------------------------------------------------------------
+# Audit log must not become the leak
+# ---------------------------------------------------------------------------
+
+
+def _audited_line(tmp_path: Path, **kwargs: Any) -> str:
+    path = tmp_path / "audit.jsonl"
+    with JsonLinesAuditLog(path, **kwargs) as audit:
+        Pipeline(
+            PolicyBuilder()
+            .on_input()
+            .detect(input_dlp_detector(), CanaryDetector(tokens=[CANARY]))
+            .enforce(BlockEnforcer())
+            .build(),
+            audit=audit,
+        ).check_input(f"{SECRET} {CANARY}")
+    return path.read_text(encoding="utf-8")
+
+
+def test_jsonl_audit_withholds_secrets_by_default(tmp_path: Path) -> None:
+    line = _audited_line(tmp_path)
+    assert SECRET not in line
+    assert CANARY not in line
+    signal = json.loads(line)["signals"][0]
+    assert signal["matched_text"] is None
+    assert signal["matched_length"] == len(SECRET)
+
+
+def test_jsonl_audit_can_opt_in_to_matched_text(tmp_path: Path) -> None:
+    assert SECRET in _audited_line(tmp_path, record_matched_text=True)

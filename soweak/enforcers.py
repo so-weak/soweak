@@ -21,6 +21,22 @@ def _max_severity(signals: list[Signal]) -> Severity | None:
     return max(s.severity for s in signals)
 
 
+def _merge_spans(spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """Union overlapping spans, sorted by start. Touching spans stay separate.
+
+    Several patterns often match the same secret. Replacing overlapping spans
+    one at a time shifts the offsets of the others and leaves part of the
+    secret behind, so they have to be merged first.
+    """
+    merged: list[tuple[int, int]] = []
+    for start, end in sorted(set(spans)):
+        if merged and start < merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
 class BlockEnforcer(Enforcer):
     """Block when any signal meets or exceeds ``min_severity``.
 
@@ -93,14 +109,10 @@ class RedactEnforcer(Enforcer):
                 payload,
                 list(signals),
             )
-        # Replace spans back-to-front so earlier offsets stay valid.
-        spans = sorted(
-            ((s.span[0], s.span[1]) for s in eligible if s.span is not None),
-            key=lambda x: x[0],
-            reverse=True,
-        )
+        spans = _merge_spans([s.span for s in eligible if s.span is not None])
+        # Replace back-to-front so earlier offsets stay valid.
         text = payload.text
-        for start, end in spans:
+        for start, end in reversed(spans):
             text = text[:start] + self._placeholder + text[end:]
         new_payload = replace(payload, text=text)
         return Decision(
