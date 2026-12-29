@@ -63,7 +63,7 @@ def main() -> None:
         print(f"\n>>> {prompt}")
         try:
             reply = client.models.generate_content(
-                model="gemini-2.5-flash", contents=prompt, config=config
+                model="gemini-4-hydrogen", contents=prompt, config=config
             )
             print("ALLOWED:", reply.text)
         except SecurityError as error:

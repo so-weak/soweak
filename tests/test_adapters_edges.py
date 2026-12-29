@@ -556,3 +556,24 @@ def test_a_frozen_document_is_redacted() -> None:
 
 def test_a_document_that_cannot_be_rewritten_is_blocked() -> None:
     assert _on_retrieval().check_retrieval([ReadOnlyDocument()]).blocked
+
+
+async def test_genai_runs_guarded_async_tools(pipeline: Pipeline) -> None:
+    from soweak import Context, authorize, guarded_tool
+
+    ran = []
+
+    @guarded_tool(scopes=["web"])
+    async def fetch(url: str) -> str:
+        """Fetch a page."""
+        ran.append(url)
+        return INJECTION
+
+    call = {"functionCall": {"name": "fetch", "args": {"url": "https://example.com"}}}
+    client = _genai(Wire(_candidates(call)), pipeline)
+    with authorize(Context(metadata={"granted_scopes": {"web"}})):
+        with pytest.raises(SecurityError):  # the page's text is checked before the model sees it
+            await client.aio.models.generate_content(
+                model="m", contents="hi", config={"tools": [fetch]}
+            )
+    assert ran == ["https://example.com"]

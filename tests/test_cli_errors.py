@@ -18,9 +18,9 @@ def test_scan_unknown_subcommand(capsys: pytest.CaptureFixture[str]) -> None:
 def test_audit_model_missing_file(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """Hashing a non-existent path must raise rather than silently succeed."""
-    with pytest.raises(FileNotFoundError):
-        main(["audit", "model", str(tmp_path / "absent.bin")])
+    """Hashing a non-existent path must fail rather than silently succeed."""
+    assert main(["audit", "model", str(tmp_path / "absent.bin")]) == 2
+    assert "absent.bin" in capsys.readouterr().err
 
 
 def test_audit_model_manifest_missing_entry(
@@ -35,18 +35,13 @@ def test_audit_model_manifest_missing_entry(
     assert "no entry" in capsys.readouterr().out
 
 
-def test_audit_canaries_missing_corpus(tmp_path: Path) -> None:
-    with pytest.raises(FileNotFoundError):
-        main(
-            [
-                "audit",
-                "canaries",
-                "--corpus",
-                str(tmp_path / "absent.json"),
-                "--model",
-                "soweak:soweak.__version__",
-            ]
-        )
+def test_audit_canaries_missing_corpus(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    corpus = str(tmp_path / "absent.json")
+    argv = ["audit", "canaries", "--corpus", corpus, "--model", "soweak:__version__"]
+    assert main(argv) == 2
+    assert "absent.json" in capsys.readouterr().err
 
 
 def test_audit_canaries_bad_model_spec(
@@ -104,9 +99,11 @@ def test_redteam_policy_wrong_type(
     assert "did not yield a Policy" in capsys.readouterr().err
 
 
-def test_scan_file_does_not_exist(tmp_path: Path) -> None:
-    with pytest.raises(FileNotFoundError):
-        main(["scan", "--file", str(tmp_path / "absent.txt")])
+def test_scan_file_does_not_exist(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["scan", "--file", str(tmp_path / "absent.txt")]) == 2
+    assert "absent.txt" in capsys.readouterr().err
 
 
 def test_list_verbose_shows_individual_patterns(

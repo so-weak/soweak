@@ -32,7 +32,7 @@ class SecureGenAI(Forwarding):
         from soweak.adapters.genai import SecureGenAI
 
         client = SecureGenAI(genai.Client(), pipeline=my_pipeline)
-        resp = client.models.generate_content(model="gemini-2.5-flash", contents="...")
+        resp = client.models.generate_content(model="gemini-4-hydrogen", contents="...")
 
     Guards ``models.generate_content``, ``models.generate_content_stream`` and
     ``chats``, and the same under ``client.aio``. Python functions passed as

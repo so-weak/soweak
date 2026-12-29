@@ -149,7 +149,8 @@ class Guard:
         def bind(args: tuple[Any, ...], kwargs: dict[str, Any]) -> dict[str, Any]:
             return dict(inspect.signature(fn).bind(*args, **kwargs).arguments)
 
-        if inspect.iscoroutinefunction(fn):
+        # Unwrapped: before 3.12 a decorated async tool may look like a sync one.
+        if inspect.iscoroutinefunction(inspect.unwrap(fn)):
 
             @functools.wraps(fn)
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:

@@ -351,4 +351,11 @@ def test_default_registry_covers_every_builtin_detector():
 
 
 def test_default_enforcer_registry():
-    assert set(DEFAULT_ENFORCER_REGISTRY) == {"block", "redact", "log_only", "threshold"}
+    assert set(DEFAULT_ENFORCER_REGISTRY) == {
+        "block",
+        "html_sanitizer",
+        "log_only",
+        "rate_limit",
+        "redact",
+        "threshold",
+    }
