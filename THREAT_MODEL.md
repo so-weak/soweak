@@ -69,8 +69,11 @@ Categories are given as 2025 id / 2026 id.
 | LLM01 / LLM01 Prompt injection | `prompt_injection_detector`, `IndirectInjectionDetector`, classifiers, LLM judges | Heuristic |
 | LLM02 / LLM02 Sensitive information | `input_dlp_detector`, `output_dlp_detector` with `RedactEnforcer` | Heuristic: known key and data formats |
 | LLM05 / LLM10 Output handling | `sanitize_html`, `URLAllowlist`, `is_safe_sql` | Enforced, with the `[output]` extra; see the limitations below |
+| | `link_guard_enforcer` | Enforced: targets off the allowlist are removed |
 | | `output_html_detector`, `output_sql_detector`, `output_shell_detector` | Heuristic |
 | LLM06 / LLM03 Excessive agency | `@guarded_tool`: scopes, approvals, rate limits | Enforced |
+| | `FlowDetector`, `@flow_tool`: no sending once untrusted and private data meet | Enforced, for what you record in the session |
+| | the same: arguments copied from untrusted text | Heuristic: finds copies, not paraphrases |
 | LLM07 / LLM08 System prompt leakage | `CanaryDetector` | Enforced for the marker itself; a paraphrased prompt passes |
 | | extraction patterns in the input | Heuristic |
 | LLM08 / LLM09 Vector and embedding | `TenantIsolationDetector`, `ProvenanceDetector` | Enforced |
@@ -79,6 +82,8 @@ Categories are given as 2025 id / 2026 id.
 | | `RepetitionDetector` | Heuristic |
 | LLM09 / LLM07 Misinformation | `CitationRequiredDetector`, `GroundingDetector`, `EmbeddingGroundingDetector` | Heuristic, and not a fact check |
 | LLM03 / LLM04 Supply chain | `soweak audit model`, `soweak audit deps` | Build-time |
+| | `McpGuard`, `pin_tools`: MCP tool definitions that changed | Enforced |
+| | `scan_tools`: MCP tool definitions with instructions in them | Heuristic |
 | LLM04 / LLM05 Data and model poisoning | `soweak audit canaries` | Advisory |
 
 ## Out of scope — soweak does NOT defend against
@@ -131,6 +136,18 @@ Categories are given as 2025 id / 2026 id.
   are all that is kept back. A match longer than that, whose end arrives after
   its beginning was released, is still blocked, but its first part was already
   shown.
+* **`FlowSession` knows only what you record.** Text the model read without an
+  `add_untrusted` or `add_private` call is invisible to it. A tool declared with
+  `sends_out=False` that sends anyway is not stopped. An approval opens the gate
+  for one call but never allows an argument copied from untrusted text.
+* **The link guard trusts the hosts you list.** One that redirects, proxies or
+  records requests still leaks. Text that isn't a link in Markdown is left alone,
+  though some chat clients turn it into one: `evil.com/x`, `//evil.com`, e-mail
+  addresses. Unusual harmless URLs may be removed.
+* **MCP pinning covers definitions, not behaviour.** Without a lock, `McpGuard`
+  trusts the first definition it sees of each tool. The scan misses rewording,
+  other languages and encoded text. Prompts, resources, sampling requests, images
+  and audio are not checked.
 * **Adapters guard the calls they list, and nothing else.** Other generation
   APIs are refused. Anything you call through `client.unguarded`, or through
   the original client, is not checked.

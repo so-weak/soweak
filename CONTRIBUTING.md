@@ -60,10 +60,13 @@ soweak/
 ├── storage.py             # CounterStore / WindowStore (in-memory + SQLite)
 ├── budget.py              # TokenBudget, CostBudget, RateLimiter + their enforcers
 ├── agent.py               # @guarded_tool, authorize, scopes/approval/rate
+├── flow.py                # FlowSession, FlowDetector, @flow_tool: what a conversation has read
+├── mcp.py                 # McpGuard, scan_tools, pin_tools, verify_tools
 ├── streaming.py           # RepetitionDetector
 ├── rag.py                 # IndirectInjection, TenantIsolation, Provenance, RetrievalAnomaly
 ├── grounding.py           # CitationRequired, GroundingDetector, public tokenizer helpers
 ├── output.py              # sanitize_html, URLAllowlist, is_safe_sql (+ optional bleach/sqlparse)
+├── egress.py              # MarkdownLinkDetector, link_guard_enforcer
 ├── ml.py                  # MLClassifierDetector + HF / toxicity / llm-judge factories
 ├── embeddings.py          # EmbeddingGroundingDetector + sentence-transformers factory
 ├── observability.py       # OpenTelemetryAuditLog

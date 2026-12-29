@@ -58,6 +58,16 @@ but requests that used to slip through may now be blocked or redacted.
 
 ### Added
 
+- **Data-flow control for agents** (`soweak.flow`). A `FlowSession` records what
+  a conversation has read. `FlowDetector` and `@flow_tool` then refuse a tool that
+  can send data out once the conversation holds both untrusted and private data,
+  and refuse addresses or URLs that were copied from untrusted text.
+- **Link guard** (`soweak.egress`). `link_guard_enforcer` and
+  `MarkdownLinkDetector` stop replies from leaking data through links and images
+  that point off your allowlist, also in streams.
+- **MCP guard** (`soweak.mcp`). `McpGuard` wraps a client session, leaves out
+  poisoned or changed tools, and checks calls and results. `scan_tools`,
+  `pin_tools`, `verify_tools` and `soweak audit mcp` do the review and pinning.
 - **`SecureGenAI`** for the current `google-genai` SDK: `generate_content`,
   streams, chats and their async versions. Tools that the SDK calls by itself
   are checked before they run. Install with `pip install "soweak[genai]"`.
@@ -76,7 +86,8 @@ but requests that used to slip through may now be blocked or redacted.
   [OWASP LLM Top 10 2026](https://genai.owasp.org/llm-top-10/).
 - **`@guarded_tool`** works on `async def` tools, with async approval handlers.
 - **`charge(..., preflight=True)`** checks a budget without spending from it.
-- **Policy files** can use the `html_sanitizer` and `rate_limit` enforcers.
+- **Policy files** can use the `flow` and `markdown_links` detectors and the
+  `link_guard`, `html_sanitizer` and `rate_limit` enforcers.
   `soweak.config.from_spec` turns your own class into a policy type.
 - **`soweak scan --policy FILE`** and **`soweak redteam --policy FILE`** read
   YAML and JSON policies, and `redteam --fail-under` makes it usable in CI.
