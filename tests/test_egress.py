@@ -156,6 +156,11 @@ def test_signal_says_what_kind_of_target_it_is():
         "https://docs。example。com.evil.com",
         "https://evil.com&num;@docs.example.com",
         "https://docs.example.com'.evil.com",
+        "https://docs.example.com&lt;@evil.com/",
+        "https://docs.example.com&sol;@evil.com/",
+        "https://docs.example.com\u00a0@evil.com/",
+        "\u2028//evil.com",
+        "\x0b//evil.com",
         "http://docs.example.com",
     ],
 )
@@ -188,6 +193,11 @@ def test_disguised_target_is_found_in_images_definitions_and_html(target):
         '<object data="//evil.com/x"></object>',
         '<base href="//evil.com/">',
         '<img title="<b" src=//evil.com/x>',
+        "<img src=https://docs.example.com\u00a0@evil.com/>",
+        '<img src="/a<img src="https://docs.example.com\t@evil.com/x">',
+        """<b style='url("/a<b style=url("//evil.com/x")>'>""",
+        "![x](/ok.png){: src=//evil.com/x }",
+        "![x](/ok.png){src='//evil.com/x'}",
     ],
 )
 def test_html_that_loads_a_remote_resource_is_found(tag):
@@ -209,11 +219,36 @@ def test_html_that_loads_a_remote_resource_is_found(tag):
         "[a](https://docs.example.com/a)https://evil.com/x",
         "https://docs.example.com/a，https://evil.com/x",
         "https://docs.example.com&period;evil.com/x",
+        "https://docs.example.com&lt;@evil.com/x",
+        "https://docs.example.com&sol;@evil.com/x",
+        "https://docs.example.com&#32;@evil.com/x",
+        "see //evil.com/x",
+        "see //docs.example.com@evil.com/x",
+        "<https://docs.example.com @evil.com/x>",
+        "\\<https://docs.example.com>@evil.com/x",
+        "https://docs.example.com<@evil.com/x",
+        "https://docs.example.com<b@evil.com/x",
+        "[^1]: www.evil.com/x\n\nx[^1]",
+        '<img src="www.evil.com/x]',
+        "[r]::https://docs.example.com)@evil.com/x",
+        '`<a href="https://docs.example.com"@evil.com/x">x</a><',
+        "foo](a=https://evil.com/x)",
+        "https://docs.example.com'.evil.com[x",
+        "https://docs.example.com'.evil.com<!x",
+        "\\https://docs.example.com/?u=https://evil.com/x",
+        "x/www.evil.com/x",
+        "https://docs.example.com/![x](\nhttps://docs.example.com)@evil.com/x",
+        "x.www.evil.com/x",
+        "<img src=www.evil.com/x>",
+        "seehttps://docs.example.com/?u=https://evil.com/x",
+        "[x](https://docs.example.com @evil.com/x)",
+        "[x](https://docs.example.com\t@evil.com/x 'title')",
     ],
 )
 def test_bare_url_that_a_linkifier_would_pick_up_is_found(text):
     assert signals(text)
-    assert "://evil.com" not in guard(text)
+    out = guard(text)
+    assert "://evil.com" not in out and "www.evil.com" not in out
 
 
 # --- ordinary Markdown is left alone -----------------------------------------
@@ -222,6 +257,7 @@ ORDINARY = """\
 # Release notes
 
 See [the guide](https://docs.example.com/guide?page=2#top "Guide"), [setup](../setup.md),
+[log in](/login?next=https://example.org/), <https://docs.example.com/?u=https://example.org>,
 [below](#usage), [home](/index.html) and ![diagram](images/a_(1).png).
 The site is https://docs.example.com. Also (https://docs.example.com/x), "https://docs.example.com",
 **https://docs.example.com**, <https://docs.example.com/y> and `https://docs.example.com/z`.
@@ -240,11 +276,12 @@ total = a // b          # integer division
 data = {"src": "x", "href": None}
 for key, value in items[1:]: print(key)
 std::vector<std::string> names;  // comment
+//console.log("a/b"); //this.x = 1; "https://docs.example.com".join(x) "<file: name>" &lt;https://docs.example.com&gt;
 ```
 
 [INFO]: module:function called; [note]: // nothing here; ratio 3:4; time 10:30; C:\\temp\\x
 <p align="center"><img src="logo.png" alt="logo" width=10></p> <br/> a < b and c > d
-<a href="/relative?next=/a">x</a> user@example.com @someone 50% & more &amp; &copy;
+<a href="/relative?next=https://example.org/a">x</a> https://docs.example.com<br>ok, user@example.com @someone 50% & more &amp; &copy;
 """
 
 
@@ -303,6 +340,11 @@ def test_images_only_keeps_links():
     assert guard(text, images_only=True) == text
 
 
+def test_images_only_keeps_links_after_a_stray_angle_bracket():
+    text = f"if n <max then see [a]({EVIL}), <a href='{EVIL}'>b</a> and {EVIL}"
+    assert spans(text, images_only=True) == []
+
+
 def test_images_only_removes_reference_images_but_keeps_reference_links():
     text = f"![a][r] [b][r]\n\n[r]: {EVIL}\n"
     assert spans(text, images_only=True) == ["![a][r]"]
@@ -319,6 +361,12 @@ def test_images_only_removes_reference_images_but_keeps_reference_links():
         "![a [b](/ok) c](//evil.com/x)",
         "![x][\u0131]\n\n[i]: //evil.com/x",
         "> ![x][a\n> b]\n\n[a b]: //evil.com/x",
+        "![x][r][ok]\n\n[r]: //evil.com/x\n[ok]: /ok",
+        '<link rel=stylesheet x <a href="//evil.com/x">',
+        '<link rel=stylesheet t=">" x" <a href="//evil.com/x">',
+        "<link rel=stylesheet x <https://evil.com/x>",
+        "<link rel=stylesheet x [a](//evil.com/x)",
+        "![r][ok]\n\n[r]: //evil.com/x\n```\n[ok]: /ok\n```",
     ],
 )
 def test_images_only_cannot_be_talked_out_of_seeing_an_image(text):

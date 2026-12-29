@@ -47,7 +47,6 @@ from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 
-
 from soweak.core.detector import Detector, Signal
 from soweak.core.types import Boundary, Context, OwaspCategory, Payload, Severity
 from soweak.enforcers import TransformEnforcer
@@ -117,7 +116,7 @@ def _allowed(
     cut = end - start > _HEAD
     readings = {_ENTITIES.sub(_decode, head)}
     if markdown:
-        readings.add(_ENTITIES_AND_ESCAPES.sub(_decode, head))
+        readings |= {head, _ENTITIES_AND_ESCAPES.sub(_decode, head)}
     return all(_reading_allowed(r, allowlist, cut) for r in readings)
 
 
@@ -167,6 +166,7 @@ class _Tag:
     start: int
     end: int
     name: str
+    valid: bool
 
 
 @dataclass
@@ -194,32 +194,53 @@ _TOKEN = re.compile(rf"\\[\s\S]|\]\({_WS}*|[\[\]()]|{_WS}+")
 _ANGLE = re.compile(r"<((?:[^<>\r\n\\]|\\.)*)>")
 _TITLE = r"""(?:"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|\((?:[^()\\]|\\[\s\S])*\))"""
 _LINK_END = re.compile(rf"(?:{_WS}+{_TITLE})?{_WS}*\)")
-_DEFINITION_GAP = re.compile(r"[ \t]*(?:\r\n?|\n)?[ \t>]*")
+_DEFINITION_GAP = re.compile(r"[ \t\f\v]*(?:\r\n?|\n)?[ \t\f\v>]*")
 _DEFINITION_END = re.compile(rf"(?:{_WS}+{_TITLE})?[ \t]*(?=[\r\n]|\Z)")
 _LINE_PREFIX = re.compile(r"(?:\A|[\r\n])[ \t>*+\-\d.)]*\Z")
 _SPACE = re.compile(_WS)
+_CLOSING_PAREN = re.compile(r"\)")
+#: Some renderers allow spaces, and "https://ok.com @evil.com" goes to evil.com.
+_SPACED_USERINFO = re.compile(r"\s*(?:[A-Za-z][A-Za-z0-9+.\-]*:)?[/\\]{2}[^/\\?#]*@")
 
-_AUTOLINK = re.compile(r"<([A-Za-z][A-Za-z0-9+.\-]{1,31}):[^\x00-\x20<>]*>")
+_AUTOLINK = re.compile(r"<([A-Za-z][A-Za-z0-9+.\-]{1,31}):([^<>]*)>")
 
 _ATTRIBUTE = re.compile(
-    r"""(?<=[\s"'/])(?:xlink:)?(src|href|srcset|imagesrcset|poster|background|data|action"""
+    r"""(?<=[\s"'/{:])(src|href|srcset|imagesrcset|poster|background|data|action"""
     r"""|formaction|ping|cite|longdesc|lowsrc|dynsrc|content)\s*=\s*"""
-    r"""("[^"]*"|'[^']*'|["'][^>]*|[^\s>]+)""",
+    r"""("[^"]*"|'[^']*'|["'][^>]*|[^ \t\r\n\f\v>]+)""",
     re.IGNORECASE,
 )
 _REFRESH = re.compile(r"url\s*=\s*['\"]?", re.IGNORECASE)
 _CSS_URL = re.compile(r"""(?<!\w)url\(\s*("[^"]*"|'[^']*'|[^()\s]*)""", re.IGNORECASE)
+#: Where attributes can be: in a tag, or in "{...}" after an image.
+_ATTRIBUTES = re.compile(r"<[A-Za-z]|\{")
 _TAG_START = re.compile(r"<([A-Za-z][^\s/<>\"'=]*)")
+#: What CommonMark accepts as a tag. Anything else is text to it.
+_HTML_TAG = re.compile(
+    r"""<(?:[A-Za-z][A-Za-z0-9\-]*(?:\s+[A-Za-z_:][\w.:\-]*(?:\s*=\s*"""
+    r"""(?:[^\s"'=<>`]+|'[^']*'|"[^"]*"))?)*\s*/?|/[A-Za-z][A-Za-z0-9\-]*\s*)>""",
+    re.ASCII,
+)
 _TAG_CLOSE = re.compile(r"</([A-Za-z][^\s/<>]*)[^<>]*>")
 _TAG_SYNTAX = re.compile("[<>\"']")
 #: Attributes that wait for a click; every other one loads by itself.
 _CLICK_ATTRIBUTES = frozenset({"action", "formaction", "ping", "cite", "longdesc"})
+_LINKS = ("a", "area")
+#: Tags that fetch their ``href``.
+_HREF_LOADS = frozenset({"base", "feimage", "image", "link", "script", "use"})
 
-_BARE = re.compile(r"(https?|ftp)://|(?<![\w./@\-])www\.(?=\w)", re.IGNORECASE)
-_BARE_AUTHORITY = re.compile(r"[^ \t\r\n\f\v<>/?#\\]{0,1024}")
+_BARE = re.compile(
+    r"(https?|ftp)://"
+    r"|(?<![\w:/\\.])//(?=(?:[^\s/?#<>@]*@)?[\w\-]+(?:\.[\w\-]+)+(?::\d+)?[/?#])"
+    r"|(?<![^\W_])www\.(?=\w)",
+    re.IGNORECASE,
+)
+_BARE_AUTHORITY = re.compile(r"[^ \t\r\n\f\v/?#\\]{0,1024}")
 _BARE_HOST = re.compile(r"([\w\-]+(?:\.[\w\-]+)*|\[[0-9a-fA-F:.]+\])(:\d+)?")
 _BARE_STOP = re.compile(r"[ \t\r\n\f\v<>\"`|]")
 _BARE_DELIMITER = re.compile(r"[ \t\r\n\f\v<>\"`|()\[\]]")
+#: Linkifiers skip a URL that starts in the middle of a word.
+_WORD = re.compile(r"[\w+.\-\\]")
 #: After these, a second URL is still part of the first ("?next=https://...").
 _INSIDE_URL = re.compile(r"[A-Za-z0-9_=/&?#:%+\-.~@$!,;]")
 
@@ -236,13 +257,17 @@ class _Scanner:
         self.text = text
         self.allowlist = allowlist
         self.findings: list[_Finding] = []
-        self._good: list[tuple[int, int]] = []  # targets that were checked and are fine
         self._bad: list[tuple[int, int]] = []
+        # Allowed targets of links that are certain to be links. Elsewhere a
+        # linkifier may still find another URL in the same text.
+        self._good: list[tuple[int, int]] = []
+        self._syntax_at: dict[int, int] = {}  # where the "](" before such a target is
 
         self._opens: dict[int, int] = {}  # "]" -> its "["
         self._maybe_image: set[int] = set()  # "]" that could close an image
         self._labels: list[tuple[int, int]] = []  # brackets without brackets inside
         self._inline: list[_Inline] = []
+        self._loads_after = len(text)
 
         self._read_brackets()
         links = self._inline_links()
@@ -251,12 +276,15 @@ class _Scanner:
         self._html()
         self._bare_urls()
         self.findings.sort(key=lambda f: (f.start, f.end))
+        for finding in self.findings:
+            finding.loads = finding.loads or finding.start > self._loads_after
 
-    def _check(self, start: int, end: int, markdown: bool = True) -> bool:
-        return self._note(start, end, _allowed(self.text, start, end, self.allowlist, markdown))
-
-    def _note(self, start: int, end: int, ok: bool) -> bool:
-        (self._good if ok else self._bad).append((start, end))
+    def _note(self, start: int, end: int, ok: bool, certain_at: int | None = None) -> bool:
+        if not ok:
+            self._bad.append((start, end))
+        elif certain_at is not None:
+            self._good.append((start, end))
+            self._syntax_at[start] = certain_at
         return ok
 
     # --- Markdown ------------------------------------------------------------
@@ -322,16 +350,24 @@ class _Scanner:
 
     def _inline_links(self) -> set[int]:
         """Check ``](target)``. Returns the "]" of every well-formed link."""
+        text = self.text
         links = set()
+        paren = _Next(_CLOSING_PAREN, text)
         for inline in self._inline:
             start, end, after = self._target_at(inline.start, inline.end)
-            closing = _LINK_END.match(self.text, after)
+            closing = _LINK_END.match(text, after)
             opened = self._opens.get(inline.close)
             if closing and opened is not None:
                 links.add(inline.close)
-            if self._check(start, end):
+            ok = _allowed(text, start, end, self.allowlist)
+            if ok and not closing:
+                spaced = text[start : min(paren.after(end), start + _HEAD)]
+                if "@" in spaced or "&" in spaced:
+                    spaced = _ENTITIES_AND_ESCAPES.sub(_decode, spaced)
+                    ok = not _SPACED_USERINFO.match(spaced)
+            if self._note(start, end, ok, inline.close if inline.close in links else None):
                 continue
-            image = opened is not None and self.text[opened - 1 : opened] == "!"
+            image = opened is not None and text[opened - 1 : opened] == "!"
             if not closing or opened is None:
                 edits = [(start, end, "#")]
             elif image:
@@ -362,7 +398,7 @@ class _Scanner:
                 defined.add(_label(text[opened + 1 : close]))
             elif _is_opaque(text, start, end):
                 continue
-            if self._check(start, end):
+            if self._note(start, end, _allowed(text, start, end, self.allowlist)):
                 continue
             definitions.add(close)
             bad.add(_label(text[opened + 1 : close]))
@@ -388,7 +424,7 @@ class _Scanner:
                 label = _label(text[close + 2 : following])
                 if not label:
                     end = following + 1
-                elif label in defined or label in bad:
+                elif label in defined | bad and text[opened - 1 : opened] not in ("!", "]"):
                     continue  # this is the text of the reference after it
             start, text_end = opened, close
             if opened - 1 in self._opens:
@@ -403,13 +439,18 @@ class _Scanner:
             self._add(start, end, "image" if image else "link", image, edits)
 
     def _autolinks(self) -> None:
+        text = self.text
         inline = {start for start, _ in self._good + self._bad}  # "](<https://...>)"
-        for match in _AUTOLINK.finditer(self.text):
-            # "<std::string>" and "<soap:Body>" look like autolinks too.
-            if match.group(1).lower() not in _KNOWN_SCHEMES and "://" not in match.group():
+        for match in _AUTOLINK.finditer(text):
+            # "<std::string>", "<soap:Body>" and "<file: name>" are not links.
+            scheme, rest = match.groups()
+            known = scheme.lower() in _KNOWN_SCHEMES and not _SPACE.search(rest)
+            if not known and not rest.startswith("//"):
                 continue
             start, end = match.start() + 1, match.end() - 1
-            if start not in inline and not self._check(start, end):
+            if start in inline:
+                continue
+            if not self._note(start, end, _allowed(text, start, end, self.allowlist)):
                 edits = [(match.start(), match.end(), LINK_REMOVED)]
                 self._add(start, end, "autolink", False, edits)
 
@@ -417,17 +458,17 @@ class _Scanner:
 
     def _html(self) -> None:
         text = self.text
-        for match in _CSS_URL.finditer(text):
+        for match in _overlapping(_CSS_URL, text, 1):
             start, end = match.span(1)
             value = _ENTITIES.sub(_decode, match.group(1)).strip("\"'")
             if not self._note(start, end, _allowed(value, 0, len(value), self.allowlist, False)):
                 self._add(start, end, "html", True, [(start, end, "#")])
 
-        first_tag = _TAG_START.search(text)
-        if first_tag is None:
+        first = _ATTRIBUTES.search(text)
+        if first is None:
             return
-        tags: list[_Tag] | None = None
-        for match in _ATTRIBUTE.finditer(text, first_tag.end()):
+        tags, broken = _tags(text)
+        for match in _overlapping(_ATTRIBUTE, text, 2, first.end()):
             start, end = match.span(2)
             quote = text[start] if text[start] in "\"'" else ""
             if quote:
@@ -438,17 +479,17 @@ class _Scanner:
             if not urls:
                 continue
             ok = all(_allowed(u, 0, len(u), self.allowlist, False) for u in urls)
-            if self._note(start, end, ok):
-                continue
-            if tags is None:
-                tags = _tags(text)
             i = bisect_right(tags, match.start(), key=lambda t: t.start) - 1
             tag = tags[i] if i >= 0 and match.start() < tags[i].end else None
+            if self._note(start, end, ok, start if tag is not None and tag.valid else None):
+                continue
             click = name in _CLICK_ATTRIBUTES or (
-                name == "href" and tag is not None and tag.name in ("a", "area")
+                name == "href" and tag is not None and tag.name in _LINKS
             )
             edit = (tag.start, tag.end, "") if tag else (start, end, "" if quote else '""')
             self._add(start, end, "html", not click, [edit], tag)
+        # After an unfinished "<link", the next link's href can end up in that tag.
+        self._loads_after = broken
 
     @staticmethod
     def _attribute_urls(name: str, value: str) -> list[str]:
@@ -470,24 +511,38 @@ class _Scanner:
         """
         view, offsets = _resolved(self.text)
         good, bad = _Cover(self._good), _Cover(self._bad)
-        good_starts = {start for start, _ in self._good}
         stop = _Next(_BARE_STOP, view)
+        run_end = 0  # where a linkifier would end the last URL
         for match in _BARE.finditer(view):
             at = match.start()
             start = offsets[at] if offsets else at
-            if bad.covers(start) or start in good_starts:
+            www = match.group().lower() == "www."
+            before = view[at - 1 : at]
+            syntax_at = self._syntax_at.get(start)
+            if bad.covers(start):
                 continue
-            if good.covers(start) and at and _INSIDE_URL.match(view[at - 1]):
+            if syntax_at is not None:
+                # A URL before the link may have swallowed its "](".
+                if not www and syntax_at >= run_end:
+                    continue
+            elif good.covers(start) and _INSIDE_URL.match(before):
                 continue
-            host_at = match.end() if match.group(1) else at
+            run_end = stop.after(at)
+            run_end = offsets[run_end] if offsets else run_end
+            host_at = at if www else match.end()
             host_end = self._bare_host(view, host_at, match.group(1))
+            if offsets and host_end is not None and (raw := _BARE.match(self.text, start)):
+                # Other linkifiers look at the text as it is written.
+                raw_at = start if raw.group().lower() == "www." else raw.end()
+                if self._bare_host(self.text, raw_at, raw.group(1)) is None:
+                    host_end = None
             if host_end is None:
                 end = _bare_end(view, at)
                 end = offsets[end] if offsets else end
                 bad.add(start, end)
                 self._add(start, end, "url", False, [(start, end, LINK_REMOVED)])
                 continue
-            if view[host_end : host_end + 1] in ("/", "?", "#"):
+            if view[host_end : host_end + 1] in ("/", "?", "#") and not _WORD.match(before):
                 host_end = stop.after(at)
             good.add(start, offsets[host_end] if offsets else host_end)
 
@@ -502,8 +557,13 @@ class _Scanner:
         if not port:
             host = host.rstrip("_-")
         # A linkifier may read on: 'https://ok.com"@evil.com', "https://ok.com'.evil.com".
-        rest = unicodedata.normalize("NFKC", authority[len(host) + len(port) :])
-        if "@" in rest or re.search(r"[.\u3002][\w\-]{2,}\W*\Z", rest.split(":")[0]):
+        rest = authority[len(host) + len(port) :]
+        if (tag := rest.find("<")) >= 0 and _HTML_TAG.match(
+            view, at + len(authority) - len(rest) + tag
+        ):
+            rest = rest[:tag]
+        rest = unicodedata.normalize("NFKC", rest)
+        if "@" in rest or re.search(r"[.\u3002][\w\-]{2,}(?![\w\-(])", rest.split(":")[0]):
             return None
         schemes = (scheme,) if scheme else ("https", "http")
         if any(_is_safe(self.allowlist, f"{s}://{host}{port}/") for s in schemes):
@@ -556,6 +616,20 @@ class _Cover:
         return pos < self._end
 
 
+def _overlapping(
+    pattern: re.Pattern[str], text: str, group: int, pos: int = 0
+) -> Iterator[re.Match[str]]:
+    """Like ``finditer``, but also looks inside values in quotes.
+
+    What looks like one long quoted value may be the end of one tag and the
+    start of the next.
+    """
+    while match := pattern.search(text, pos):
+        yield match
+        quoted = text[match.start(group) : match.start(group) + 1] in ("'", '"')
+        pos = match.start(group) + 1 if quoted else max(match.end(), pos + 1)
+
+
 def _label(label: str) -> str:
     """Reference labels match regardless of case and line breaks."""
     label = re.sub(r"[\r\n][ \t>]*", " ", label)
@@ -570,7 +644,8 @@ def _resolved(text: str) -> tuple[str, list[int] | None]:
     offsets: list[int] = []
     pos = 0
     for match in _ENTITIES_AND_ESCAPES.finditer(text):
-        char = _decode(match)
+        # An escaped "<" or space is text: it doesn't end a URL.
+        char = _BARE_STOP.sub("\ufffd", _decode(match))
         parts += text[pos : match.start()], char
         offsets.extend(range(pos, match.start()))
         offsets.extend([match.start()] * len(char))
@@ -598,11 +673,11 @@ def _bare_end(view: str, start: int) -> int:
             end = match.start()
             break
     url = view[start:end]
-    return start + len(url.rstrip("?!.,:;*_~'"))
+    return start + len(url.rstrip("?!.,:;*_~'\ufffd"))
 
 
-def _tags(text: str) -> list[_Tag]:
-    """The complete HTML tags in ``text``, honouring quoted attribute values."""
+def _tags(text: str) -> tuple[list[_Tag], int]:
+    """The complete HTML tags, and where the first unfinished one that loads its href starts."""
     syntax = [(m.start(), m.group()) for m in _TAG_SYNTAX.finditer(text)]
     # ends[i]: where a tag ends when read from syntax[i] on, outside quotes.
     # Built from the back, so no part of the text is read twice.
@@ -618,13 +693,18 @@ def _tags(text: str) -> list[_Tag]:
             ends[i] = pos + 1 if char == ">" else None
     positions = [pos for pos, _ in syntax]
     tags: list[_Tag] = []
+    broken = len(text)
     for match in _TAG_START.finditer(text):
         if tags and match.start() < tags[-1].end:
             continue
-        end = ends[bisect_right(positions, match.start())]
+        start, name = match.start(), match.group(1).lower()
+        end = ends[bisect_right(positions, start)]
         if end is not None:
-            tags.append(_Tag(match.start(), end, match.group(1).lower()))
-    return tags
+            valid = _HTML_TAG.fullmatch(text, start, end) is not None
+            tags.append(_Tag(start, end, name, valid))
+        elif name in _HREF_LOADS:
+            broken = min(broken, start)
+    return tags, broken
 
 
 def _find(text: str, allowlist: URLAllowlist, images_only: bool) -> list[_Finding]:
