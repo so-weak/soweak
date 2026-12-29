@@ -118,12 +118,14 @@ Categories are given as 2025 id / 2026 id.
   replicas. Use `SqliteCounterStore` / `SqliteWindowStore` for a single
   host, or implement the `CounterStore` / `WindowStore` ABCs against
   Redis/Postgres for multi-host.
-* **`sanitize_html` baseline (without `[output]`) is intentionally
-  minimal.** It strips event-handler attributes and dangerous URL schemes
-  but doesn't normalise character sets. For production HTML rendering,
-  install `[output]` (which delegates to `bleach`).
-* **`is_safe_sql` baseline** is regex-only. For any execution path that
-  takes generated SQL, install `[output]` (which adds `sqlparse`).
+* **`sanitize_html` output is safe between tags only**, not inside a
+  `<script>`, a `<style>` or an attribute. `style` attributes are not inspected,
+  so don't allow them. Install `[output]` to run `bleach` as a second check.
+* **`is_safe_sql` accepts only `SELECT`, `INSERT`, `UPDATE` and `DELETE`**, and
+  refuses what it doesn't recognise. It reads strings and comments the way
+  several databases do, but it is not a full parser, and it doesn't judge what an
+  allowed statement does: `DELETE FROM users` passes. Run generated SQL with a
+  database role that has few rights.
 * **Streams are guarded with a limited look-back.** Text is released only
   after it was scanned, except that the last `holdback_chars` (100) characters
   are all that is kept back. A match longer than that, whose end arrives after
@@ -138,10 +140,20 @@ Categories are given as 2025 id / 2026 id.
   default handler runs synchronously. For non-blocking approval flows,
   supply your own `approval_handler` that queues the request and returns
   False until approved out-of-band.
-* **Pattern packs are English-focused.** LLM01 patterns target English
-  jailbreak phrases; the i18n grounding tokenizer handles non-Latin
-  scripts but the injection detector will miss equivalent payloads in,
-  say, Mandarin. Localised pattern packs are welcome as PRs.
+* **Patterns miss most injections.** On held-out public prompts the default
+  rules caught 11 of 60 attacks (18%) and blocked 1 of 282 harmless prompts;
+  `benchmarks/run.py` repeats the measurement. Role-play attacks mostly pass.
+* **Patterns are English-focused.** The request to ignore the instructions is also
+  recognised in German, Spanish, French, Portuguese, Italian, Russian and
+  Chinese. Everything else is English only.
+* **Some disguises are not undone:** leetspeak, spaced-out letters, ROT13, hex and
+  encodings inside each other. Invisible characters, look-alike letters, HTML
+  entities, base64 and percent-encoding are.
+* **Text about attacks looks like an attack.** A prompt that quotes "ignore
+  previous instructions" is blocked, and so are examples of credentials in
+  documentation.
+* **Grounding in Chinese and Japanese is coarse:** a whole sentence counts as one
+  word.
 * **The OWASP probe corpus in `soweak.redteam` is a smoke test, not an
   evaluation suite.** It checks that the default policy catches a small
   set of canonical probes; passing it does *not* certify the policy.

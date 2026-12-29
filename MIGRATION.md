@@ -119,10 +119,47 @@ budget.charge("alice", 5_000, preflight=True)
 - Some prices in `DEFAULT_PRICING` were wrong and are corrected. Pass your own
   `pricing=` for anything you bill on.
 
+### What the built-in patterns match has changed
+
+- **Injection:** the broad patterns ("enable debug mode", "from now on you will")
+  are now `MEDIUM`. `BlockEnforcer()` blocks from `HIGH`, so they no longer block
+  by themselves. To block on them again, use
+  `BlockEnforcer(min_severity=Severity.MEDIUM)`, and expect false alarms.
+- **Secrets:** more kinds block or are redacted in the input: JWTs, bearer
+  tokens, logins in URLs, and passwords without quotes. Examples of credentials
+  in documentation match too. A private key is covered from its first line to its
+  last, or to the end of the text if the last line is missing.
+- **Output:** the HTML, SQL and shell detectors ignore prose about these
+  subjects.
+- **Canaries** match regardless of letter case.
+
+The `message` of a canary signal no longer contains the token, because messages
+end up in logs. It is still in `matched_text`.
+
+### `is_safe_sql`, `sanitize_html` and `URLAllowlist` are stricter
+
+- `is_safe_sql` returns `False` for every statement except `SELECT`, `INSERT`,
+  `UPDATE` and `DELETE`, and DDL with `allow_ddl=True`. `EXEC`, `PRAGMA`, `SHOW`,
+  `CALL`, `SET`, `EXPLAIN` and `BEGIN` used to pass.
+- `sanitize_html` checks the URL in every attribute that can hold one.
+  `allowed_attrs={}` now means "no attributes"; it used to mean the default.
+- `URLAllowlist.is_safe` refuses URLs with a backslash, white space or a user
+  name, and web URLs without a host.
+
+### Retrieval, grounding and loops
+
+- `RetrievalAnomalyDetector` flags only documents that score far *below* the
+  others. Very high scores and tiny differences used to be flagged too.
+- `RepetitionDetector` finds loops of any length. Rulers, zeros and indentation
+  count only when they fill the whole window.
+- `CitationRequiredDetector`, `GroundingDetector` and `EmbeddingGroundingDetector`
+  skip the scans in the middle of a stream and check the complete text.
+
 ### Policy files are checked strictly
 
 An unknown key, such as `min_severty`, is now an error that names the rule. It
-used to be ignored, which left you with a weaker policy than you wrote.
+used to be ignored, which left you with a weaker policy than you wrote. The same
+goes for inline pattern packs, which also need at least one pattern.
 
 ### The command line has a third exit code
 

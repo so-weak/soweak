@@ -43,6 +43,18 @@ but requests that used to slip through may now be blocked or redacted.
   models were read at the wrong label.
 - **`soweak audit deps` missed blocked packages** whose name was written with a
   different separator (`foo_bar` and `foo-bar`).
+- **Disguised text went unseen.** Invisible characters, look-alike letters, HTML
+  entities, base64 and percent-encoding hid an injection or a canary.
+- **Eleven patterns could be stalled** for more than two seconds by a 100 KB
+  text written for that purpose. The slowest now takes 0.2 seconds.
+- **`sanitize_html` let script URLs through** when the scheme contained a tab, or
+  in attributes such as `formaction` and `xlink:href`.
+- **`is_safe_sql` accepted** `EXEC`, `PRAGMA`, `ATTACH`, `COPY`, `pg_sleep()`,
+  `load_file()` and conditions like `OR 2=2`.
+- **`URLAllowlist` accepted URLs that browsers read differently**, such as those
+  with a backslash or a user name.
+- **Private keys were not redacted.** Only the header was, and the most common
+  one, `BEGIN PRIVATE KEY`, wasn't recognised at all.
 
 ### Added
 
@@ -70,11 +82,33 @@ but requests that used to slip through may now be blocked or redacted.
   YAML and JSON policies, and `redteam --fail-under` makes it usable in CI.
 - **`llm_judge_classifier(on_unparseable=...)`** decides what a reply without a
   score means.
+- **More secrets are recognised:** GitLab, Hugging Face, npm and SendGrid tokens,
+  Slack webhooks, JWTs and bearer tokens in the input, unquoted passwords and
+  logins in URLs.
+- **Injection patterns in German, Spanish, French, Portuguese, Italian, Russian
+  and Chinese** for the most common request, to ignore the instructions.
+- **`soweak.normalize`** undoes the disguises for your own detectors, and
+  `PatternPack(normalize=True)` or `normalize: true` in a policy file does it for
+  your own patterns.
+- **`Pattern(validator=...)`** checks a match with a function. Card numbers now
+  have to pass their check digit.
+- **`benchmarks/run.py`** measures detection on public datasets. See the README
+  for the results.
 - `SecurityError` can be imported from `soweak`.
 - `AuditEvent` records `user_id`, `tenant_id` and `session_id`.
 
 ### Changed
 
+- **Fewer harmless prompts are blocked.** Broad injection patterns are now
+  `MEDIUM`, so they don't block by default. On our own 62 harmless prompts false
+  alarms fell from 30 to 1, while 43 instead of 18 of 61 attacks are caught.
+- **The HTML, SQL and shell detectors look for code, not words.** Text about
+  JavaScript or "how to grant access" no longer counts.
+- `is_safe_sql` accepts only `SELECT`, `INSERT`, `UPDATE` and `DELETE`, and
+  ignores what stands inside strings and comments.
+- `RetrievalAnomalyDetector` flags only scores that are too low.
+- `RepetitionDetector` finds loops of any length, and leaves tables, rulers and
+  zeros alone.
 - When several rules fire, the strongest action is reported, with all reasons.
 - Scanning a long stream takes time proportional to its length. It used to grow
   with the square of the length.

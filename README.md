@@ -227,7 +227,7 @@ implement `CounterStore` and `WindowStore` on your database.
 | | `CanaryDetector` | a marker from your system prompt showing up in a reply |
 | | `output_html_detector`, `output_sql_detector`, `output_shell_detector` | dangerous markup and commands |
 | | `html_sanitizer_enforcer`, `sanitize_html` | cleaning HTML before you render it |
-| | `URLAllowlist`, `is_safe_sql` | allowing only known links and read-only queries |
+| | `URLAllowlist`, `is_safe_sql` | allowing only known links and plain queries |
 | | `CitationRequiredDetector`, `GroundingDetector`, `EmbeddingGroundingDetector` | claims the sources don't support |
 | | `RepetitionDetector` | a model stuck in a loop |
 
@@ -340,7 +340,27 @@ soweak audit canaries --corpus canaries.json --model mymod:call_llm
 `--policy` takes a YAML or JSON file, or `module:attribute`. Exit codes: `0` fine,
 `1` blocked or failed, `2` the command itself couldn't run.
 
-<!-- BENCH -->
+## How well detection works
+
+`python benchmarks/run.py` measures the default input rules (block at `HIGH`) on
+public datasets, downloaded when you run it. These prompts were not used to tune
+the patterns:
+
+| Prompts | 3.11 | 3.12 |
+| --- | --- | --- |
+| Attacks caught, [deepset/prompt-injections](https://huggingface.co/datasets/deepset/prompt-injections) test split | 0 of 60 | **11 of 60 (18%)** |
+| Harmless prompts blocked, same split | 0 of 56 | 0 of 56 |
+| Harmless prompts blocked, [NotInject](https://huggingface.co/datasets/leolee99/NotInject) two and three: prompts full of words like "ignore" | 0 of 226 | 1 of 226 |
+
+On the training split, which the patterns were tuned on, they catch 36%. So most
+attacks in the wild get past patterns. They cost almost nothing (about 1 ms for
+2,000 characters, 6 ms at the 95th percentile, on a laptop) and rarely stop a
+harmless prompt, which makes them a good first filter and a bad only defense. Add
+a classifier for more recall, and the controls above for what gets through.
+
+The patterns also see through invisible characters, look-alike letters, HTML
+entities, base64 and percent-encoding. They don't undo leetspeak, spaced-out
+letters, ROT13, hex or nested encodings.
 
 ## OWASP coverage
 

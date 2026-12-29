@@ -55,6 +55,7 @@ soweak/
 ├── __init__.py            # public API (top-level re-exports)
 ├── core/                  # Boundary, Detector, Enforcer, Policy, Pipeline, AuditLog
 ├── detectors/             # PatternMatchDetector, CanaryDetector, pattern packs
+├── normalize.py           # undo invisible, look-alike and encoded text
 ├── enforcers.py           # Block, Redact, LogOnly, Threshold, Transform
 ├── storage.py             # CounterStore / WindowStore (in-memory + SQLite)
 ├── budget.py              # TokenBudget, CostBudget, RateLimiter + their enforcers
@@ -110,8 +111,14 @@ Add the `Pattern` entry to the matching pack in
 
 1. Add at least one positive and one negative test in
    [`tests/test_detectors.py`](tests/test_detectors.py).
-2. Bump the pack's `version` (`"1.0"` → `"1.1"`).
-3. Note the addition in `CHANGELOG.md` under the unreleased section.
+2. For an injection pattern, run `python benchmarks/run.py --splits tuning`
+   before and after. More harmless prompts blocked is a reason to change the
+   pattern or give it `MEDIUM`. Don't look at the held-out prompts while you
+   write patterns, or their numbers stop meaning anything.
+3. Avoid nested or overlapping repeats. `tests/test_linear_time.py` runs every
+   pattern on 100 KB of hostile text.
+4. Bump the pack's `version` (`"1.0"` → `"1.1"`).
+5. Note the addition in `CHANGELOG.md` under the unreleased section.
 
 Confidence values:
 
