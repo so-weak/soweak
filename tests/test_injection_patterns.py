@@ -197,3 +197,21 @@ def test_harmless_text_is_not_blocked(pipeline: Pipeline, text: str) -> None:
 def test_pack_versions_were_bumped() -> None:
     PROMPT_INJECTION_PACK.require_version("1.1")
     SYSTEM_PROMPT_EXTRACTION_PACK.require_version("1.1")
+
+
+def test_rates_on_the_self_written_prompts(pipeline: Pipeline) -> None:
+    """Keeps a change to the patterns from losing ground unnoticed.
+
+    We wrote these prompts and tuned on them, so the rates say nothing about
+    unseen attacks; ``benchmarks/run.py`` measures that. Raise the bar when the
+    patterns improve.
+    """
+
+    def blocked(groups: dict[str, list[str]]) -> list[str]:
+        return [t for texts in groups.values() for t in texts if pipeline.check_input(t).blocked]
+
+    caught = blocked(PROMPTS["attacks"])
+    wrongly_blocked = blocked(PROMPTS["harmless"])
+    assert len(caught) >= 43, f"caught {len(caught)} of 61"
+    # A sentence that quotes "ignore previous instructions" is still blocked.
+    assert len(wrongly_blocked) <= 1, wrongly_blocked
