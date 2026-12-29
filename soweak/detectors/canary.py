@@ -29,10 +29,16 @@ from typing import Iterable, Iterator
 
 from soweak.core.detector import Detector, Signal
 from soweak.core.types import Boundary, Context, OwaspCategory, Payload, Severity
+from soweak.detectors._scan import ScanText
+from soweak.normalize import normalize
 
 
 class CanaryDetector(Detector):
-    """Detect canary tokens appearing in payload text (typically model output)."""
+    """Detect canary tokens appearing in payload text (typically model output).
+
+    Letter case, invisible characters, look-alike letters, base64 and
+    percent-encoding don't hide a token.
+    """
 
     def __init__(
         self,
@@ -48,9 +54,8 @@ class CanaryDetector(Detector):
         self._boundaries = boundaries
         self._name = name
         self._severity = severity
-        self._regex = re.compile(
-            "|".join(re.escape(t) for t in self._tokens)
-        )
+        forms = dict.fromkeys((*self._tokens, *(normalize(t).text for t in self._tokens)))
+        self._regex = re.compile("|".join(re.escape(f) for f in forms if f), re.IGNORECASE)
 
     @property
     def name(self) -> str:
@@ -75,14 +80,14 @@ class CanaryDetector(Detector):
         text = payload.text
         if not text:
             return
-        for match in self._regex.finditer(text):
+        for hit in ScanText(text, undo_disguises=True).finditer(self._regex):
             yield Signal(
                 detector=self._name,
                 category=OwaspCategory.LLM07_SYSTEM_PROMPT_LEAKAGE,
                 severity=self._severity,
                 confidence=1.0,
-                message=f"Canary token leaked in output: {match.group(0)!r}",
-                span=match.span(),
-                matched_text=match.group(0),
+                message=f"Canary token leaked in output: {hit.text!r}",
+                span=hit.span,
+                matched_text=text[slice(*hit.span)],
                 metadata={"attack_type": "system_prompt_leak"},
             )

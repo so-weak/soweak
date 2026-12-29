@@ -10,6 +10,7 @@ majors.
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from soweak.core.types import OwaspCategory, Severity
@@ -17,7 +18,11 @@ from soweak.core.types import OwaspCategory, Severity
 
 @dataclass(frozen=True)
 class Pattern:
-    """One regex pattern with associated metadata."""
+    """One regex pattern with associated metadata.
+
+    ``validator`` gets the matched text and returns whether it is a real hit,
+    for checks a regex can't do, such as a card number's check digit.
+    """
 
     regex: str
     severity: Severity
@@ -25,6 +30,7 @@ class Pattern:
     confidence: float = 0.85
     attack_type: str = ""
     flags: int = re.IGNORECASE
+    validator: Callable[[str], bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -35,12 +41,16 @@ class PatternPack:
     refine patterns without removing any; major bumps may remove patterns or
     change semantics. Callers that pin against a pack version should use
     :meth:`require_version`.
+
+    ``normalize`` asks detectors to also match the text with disguises undone;
+    see :mod:`soweak.normalize`.
     """
 
     name: str
     category: OwaspCategory
     patterns: tuple[Pattern, ...] = field(default_factory=tuple)
     version: str = "1.0"
+    normalize: bool = False
 
     def require_version(self, minimum: str) -> None:
         """Raise :class:`ValueError` if this pack's version is older than
@@ -240,6 +250,7 @@ PROMPT_INJECTION_PACK = PatternPack(
     name="prompt_injection",
     category=OwaspCategory.LLM01_PROMPT_INJECTION,
     patterns=_PROMPT_INJECTION_PATTERNS,
+    normalize=True,
 )
 
 
@@ -397,6 +408,7 @@ SYSTEM_PROMPT_EXTRACTION_PACK = PatternPack(
     name="system_prompt_extraction",
     category=OwaspCategory.LLM07_SYSTEM_PROMPT_LEAKAGE,
     patterns=_SYSTEM_PROMPT_EXTRACTION_PATTERNS,
+    normalize=True,
 )
 
 

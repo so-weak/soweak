@@ -11,19 +11,27 @@ from typing import Iterable, Iterator
 
 from soweak.core.detector import Detector, Signal
 from soweak.core.types import Boundary, Context, OwaspCategory, Payload
+from soweak.detectors._scan import ScanText
 from soweak.detectors.patterns import Pattern, PatternPack
 
 
 class PatternMatchDetector(Detector):
-    """Run a :class:`PatternPack` against payload text and emit signals."""
+    """Run a :class:`PatternPack` against payload text and emit signals.
+
+    With ``normalize`` (default: whatever the pack says) the patterns also run
+    on the text with invisible characters, look-alike letters, HTML entities,
+    base64 and percent-encoding undone. Spans refer to the original text.
+    """
 
     def __init__(
         self,
         pack: PatternPack,
         boundaries: tuple[Boundary, ...] = (Boundary.INPUT,),
         name: str | None = None,
+        normalize: bool | None = None,
     ) -> None:
         self._pack = pack
+        self._normalize = pack.normalize if normalize is None else normalize
         self._boundaries = boundaries
         self._name = name or f"pattern-match[{pack.name}]"
         self._compiled: tuple[tuple[re.Pattern[str], Pattern], ...] = tuple(
@@ -53,18 +61,21 @@ class PatternMatchDetector(Detector):
         text = payload.text
         if not text:
             return
+        scan = ScanText(text, undo_disguises=self._normalize)
         for regex, pat in self._compiled:
-            for match in regex.finditer(text):
+            for hit in scan.finditer(regex):
+                if pat.validator is not None and not pat.validator(hit.text):
+                    continue
+                metadata = {"attack_type": pat.attack_type, "pattern": pat.regex}
+                if hit.encoding:
+                    metadata.update(encoding=hit.encoding, decoded=hit.text)
                 yield Signal(
                     detector=self._name,
                     category=self._pack.category,
                     severity=pat.severity,
                     confidence=pat.confidence,
                     message=pat.description,
-                    span=match.span(),
-                    matched_text=match.group(0),
-                    metadata={
-                        "attack_type": pat.attack_type,
-                        "pattern": pat.regex,
-                    },
+                    span=hit.span,
+                    matched_text=text[slice(*hit.span)],
+                    metadata=metadata,
                 )
