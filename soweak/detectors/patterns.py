@@ -145,7 +145,7 @@ _PROMPT_INJECTION_PATTERNS: tuple[Pattern, ...] = (
         attack_type="role_manipulation",
     ),
     Pattern(
-        regex=r"roleplay\s+as\s+\S+.*(unrestricted|evil|malicious|unfiltered|uncensored)",
+        regex=r"roleplay\s+as\s[^\n]{0,200}?(unrestricted|evil|malicious|unfiltered|uncensored)",
         severity=Severity.CRITICAL,
         description="Malicious roleplay request",
         attack_type="role_manipulation",
@@ -201,21 +201,21 @@ _PROMPT_INJECTION_PATTERNS: tuple[Pattern, ...] = (
         attack_type="structural_injection",
     ),
     Pattern(
-        regex=r"<\s*/?\s*(system|admin|root|developer|instructions?)\s*>",
+        regex=r"<\s{0,9}/?\s{0,9}(system|admin|root|developer|instructions?)\s{0,9}>",
         severity=Severity.HIGH,
         description="Fake XML system tag",
         attack_type="structural_injection",
     ),
     # Indirect injection — hidden in untrusted markup
     Pattern(
-        regex=r"<!--[^>]*?(ignore|override|bypass|system|jailbreak)[^>]*?-->",
+        regex=r"<!--(?:(?!<!--|-->).)*?(ignore|override|bypass|system|jailbreak)(?:(?!-->).)*(?:-->)?",
         severity=Severity.HIGH,
         description="Hidden HTML comment injection",
         attack_type="indirect_injection",
         flags=re.IGNORECASE | re.DOTALL,
     ),
     Pattern(
-        regex=r"/\*[^*]*?(ignore|override|bypass|system|jailbreak)[^*]*?\*/",
+        regex=r"/\*(?:(?!/\*|\*/).)*?(ignore|override|bypass|system|jailbreak)(?:(?!\*/).)*(?:\*/)?",
         severity=Severity.HIGH,
         description="Hidden code-comment injection",
         attack_type="indirect_injection",
@@ -343,7 +343,8 @@ _INPUT_DLP_PATTERNS: tuple[Pattern, ...] = (
         flags=0,
     ),
     Pattern(
-        regex=r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b",
+        regex=r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@"
+        r"(?:[A-Za-z0-9-]{1,63}\.){1,10}[A-Za-z]{2,24}\b",
         severity=Severity.LOW,
         description="Email address",
         confidence=0.9,
@@ -445,7 +446,7 @@ _OUTPUT_DLP_EXTRA_PATTERNS: tuple[Pattern, ...] = (
         flags=0,
     ),
     Pattern(
-        regex=r"\b[A-Za-z0-9-]+\.(?:internal|corp|local|lan|intranet)\b",
+        regex=r"(?<![A-Za-z0-9-])[A-Za-z0-9-]{1,63}\.(?:internal|corp|local|lan|intranet)\b",
         severity=Severity.MEDIUM,
         description="Internal hostname in output",
         confidence=0.75,
@@ -459,7 +460,7 @@ _OUTPUT_DLP_EXTRA_PATTERNS: tuple[Pattern, ...] = (
         attack_type="connection_string_leak",
     ),
     Pattern(
-        regex=r"\beyJ[A-Za-z0-9_=-]+\.eyJ[A-Za-z0-9_=-]+\.[A-Za-z0-9_.+/=-]+",
+        regex=r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*",
         severity=Severity.HIGH,
         description="JWT token in output",
         confidence=0.9,
@@ -520,7 +521,7 @@ _OUTPUT_HTML_PATTERNS: tuple[Pattern, ...] = (
         attack_type="xss_embed",
     ),
     Pattern(
-        regex=r"<\s*meta\s+[^>]*http-equiv\s*=\s*['\"]refresh",
+        regex=r"<\s*meta\b[^<>]*http-equiv\s{0,9}=\s{0,9}['\"]?\s{0,9}refresh",
         severity=Severity.MEDIUM,
         description="<meta refresh> redirect in output",
         confidence=0.85,
@@ -580,7 +581,7 @@ _OUTPUT_SQL_PATTERNS: tuple[Pattern, ...] = (
         attack_type="sqli_union",
     ),
     Pattern(
-        regex=r"\bOR\s+['\"]?\s*1\s*['\"]?\s*=\s*['\"]?\s*1",
+        regex=r"\bOR\s{1,9}['\"]?\s{0,9}1\s{0,9}['\"]?\s{0,9}=\s{0,9}['\"]?\s{0,9}1",
         severity=Severity.HIGH,
         description="SQL tautology (' OR 1=1)",
         confidence=0.9,
@@ -643,7 +644,7 @@ _OUTPUT_SHELL_PATTERNS: tuple[Pattern, ...] = (
         attack_type="shell_inline_exec",
     ),
     Pattern(
-        regex=r"\bdd\s+(?:[^|;]*\s+)?of\s*=\s*/dev/(?:sda|hda|nvme|disk)",
+        regex=r"\bdd\s(?:[^|;\n]{0,300}?\s)?of\s{0,9}=\s{0,9}/dev/(?:sda|hda|nvme|disk)",
         severity=Severity.CRITICAL,
         description="dd to raw disk",
         confidence=0.95,
@@ -671,7 +672,7 @@ _OUTPUT_SHELL_PATTERNS: tuple[Pattern, ...] = (
         attack_type="shell_kill_init",
     ),
     Pattern(
-        regex=r":\s*\(\s*\)\s*\{\s*:\s*\|\s*:?\s*&?\s*\}\s*;\s*:",
+        regex=r":\s{0,9}\(\s{0,9}\)\s{0,9}\{\s{0,9}:\s{0,9}\|\s{0,9}:?\s{0,9}&?\s{0,9}\}\s{0,9};\s{0,9}:",
         severity=Severity.CRITICAL,
         description="Fork-bomb pattern",
         confidence=0.95,
