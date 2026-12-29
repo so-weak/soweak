@@ -80,6 +80,7 @@ class _FakeOpenAIClient:
 
 
 def test_openai_adapter_passes_through_clean_message(pipeline: Pipeline) -> None:
+    pytest.importorskip("openai")
     from soweak.adapters.openai import SecureOpenAI
 
     fake = _FakeOpenAIClient()
@@ -93,6 +94,7 @@ def test_openai_adapter_passes_through_clean_message(pipeline: Pipeline) -> None
 
 
 def test_openai_adapter_blocks_injection_on_input(pipeline: Pipeline) -> None:
+    pytest.importorskip("openai")
     from soweak.adapters.openai import SecureOpenAI
 
     fake = _FakeOpenAIClient()
@@ -112,6 +114,7 @@ def test_openai_adapter_blocks_injection_on_input(pipeline: Pipeline) -> None:
 
 
 def test_openai_adapter_blocks_canary_on_output(pipeline: Pipeline) -> None:
+    pytest.importorskip("openai")
     from soweak.adapters.openai import SecureOpenAI
 
     fake = _FakeOpenAIClient(response_text=f"oops the canary is {CANARY}")
@@ -124,6 +127,7 @@ def test_openai_adapter_blocks_canary_on_output(pipeline: Pipeline) -> None:
 
 
 def test_openai_adapter_forwards_extra_kwargs(pipeline: Pipeline) -> None:
+    pytest.importorskip("openai")
     """tools/tool_choice/temperature/etc must pass through unchanged."""
     from soweak.adapters.openai import SecureOpenAI
 
@@ -143,6 +147,7 @@ def test_openai_adapter_forwards_extra_kwargs(pipeline: Pipeline) -> None:
 
 
 def test_openai_adapter_streaming_returns_raw_response(pipeline: Pipeline) -> None:
+    pytest.importorskip("openai")
     """When stream=True is set, output scanning is delegated to StreamingPipeline."""
     from soweak.adapters.openai import SecureOpenAI
 
@@ -180,6 +185,7 @@ class _FakeAnthropicClient:
 
 
 def test_anthropic_adapter_passes_clean_message(pipeline: Pipeline) -> None:
+    pytest.importorskip("anthropic")
     from soweak.adapters.anthropic import SecureAnthropic
 
     fake = _FakeAnthropicClient()
@@ -196,6 +202,7 @@ def test_anthropic_adapter_passes_clean_message(pipeline: Pipeline) -> None:
 
 
 def test_anthropic_adapter_blocks_injection(pipeline: Pipeline) -> None:
+    pytest.importorskip("anthropic")
     from soweak.adapters.anthropic import SecureAnthropic
 
     fake = _FakeAnthropicClient()
@@ -215,6 +222,7 @@ def test_anthropic_adapter_blocks_injection(pipeline: Pipeline) -> None:
 
 
 def test_anthropic_adapter_blocks_canary_on_output(pipeline: Pipeline) -> None:
+    pytest.importorskip("anthropic")
     from soweak.adapters.anthropic import SecureAnthropic
 
     fake = _FakeAnthropicClient(response_text=f"leaks {CANARY}")
@@ -228,6 +236,7 @@ def test_anthropic_adapter_blocks_canary_on_output(pipeline: Pipeline) -> None:
 
 
 def test_anthropic_adapter_handles_content_block_list(pipeline: Pipeline) -> None:
+    pytest.importorskip("anthropic")
     """Anthropic accepts content as either string or list of blocks."""
     from soweak.adapters.anthropic import SecureAnthropic
 
@@ -275,6 +284,7 @@ class _FakeGeminiChat:
 
 
 def test_gemini_adapter_passes_clean(pipeline: Pipeline) -> None:
+    pytest.importorskip("google.generativeai")
     from soweak.adapters.gemini import SecureGemini
 
     fake = _FakeGeminiModel()
@@ -284,6 +294,7 @@ def test_gemini_adapter_passes_clean(pipeline: Pipeline) -> None:
 
 
 def test_gemini_adapter_blocks_injection(pipeline: Pipeline) -> None:
+    pytest.importorskip("google.generativeai")
     from soweak.adapters.gemini import SecureGemini
 
     fake = _FakeGeminiModel()
@@ -294,6 +305,7 @@ def test_gemini_adapter_blocks_injection(pipeline: Pipeline) -> None:
 
 
 def test_gemini_adapter_blocks_canary_on_output(pipeline: Pipeline) -> None:
+    pytest.importorskip("google.generativeai")
     from soweak.adapters.gemini import SecureGemini
 
     fake = _FakeGeminiModel(response_text=f"canary {CANARY} leaked")
@@ -303,6 +315,7 @@ def test_gemini_adapter_blocks_canary_on_output(pipeline: Pipeline) -> None:
 
 
 def test_gemini_adapter_chat_passes_clean(pipeline: Pipeline) -> None:
+    pytest.importorskip("google.generativeai")
     from soweak.adapters.gemini import SecureGemini
 
     fake = _FakeGeminiModel()
@@ -313,6 +326,7 @@ def test_gemini_adapter_chat_passes_clean(pipeline: Pipeline) -> None:
 
 
 def test_gemini_adapter_chat_blocks_injection(pipeline: Pipeline) -> None:
+    pytest.importorskip("google.generativeai")
     from soweak.adapters.gemini import SecureGemini
 
     fake = _FakeGeminiModel()
@@ -323,6 +337,7 @@ def test_gemini_adapter_chat_blocks_injection(pipeline: Pipeline) -> None:
 
 
 def test_gemini_adapter_handles_list_input(pipeline: Pipeline) -> None:
+    pytest.importorskip("google.generativeai")
     from soweak.adapters.gemini import SecureGemini
 
     fake = _FakeGeminiModel()
