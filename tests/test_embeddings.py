@@ -7,14 +7,19 @@ import math
 import pytest
 
 from soweak import (
+    BlockEnforcer,
     Boundary,
     Context,
     EmbeddingGroundingDetector,
     OwaspCategory,
     Payload,
+    Pipeline,
+    PolicyBuilder,
     Severity,
+    StreamingPipeline,
     cosine_similarity,
 )
+from soweak.adapters.errors import SecurityError
 from soweak.grounding import RETRIEVED_DOCS_KEY, RETRIEVED_TEXT_KEY
 
 
@@ -202,3 +207,62 @@ def test_sentence_transformer_factory_raises_without_extras():
         pytest.skip("sentence-transformers is installed; this test exercises the missing-extras path")
     with pytest.raises(ImportError, match=r"soweak\[embeddings\]"):
         sentence_transformer_embedder()
+
+
+async def test_embedding_grounding_does_not_block_the_event_loop():
+    import threading
+
+    threads: list[int] = []
+
+    def embed(texts: list[str]) -> list[list[float]]:
+        threads.append(threading.get_ident())
+        return [[1.0, 0.0]] + [[0.0, 1.0]] * (len(texts) - 1)
+
+    det = EmbeddingGroundingDetector(embedder=embed)
+    ctx = Context(metadata={RETRIEVED_TEXT_KEY: "The sky is blue today."})
+    payload = Payload(Boundary.OUTPUT, text="Bananas are made of cheese.")
+    assert len(await det.ainspect(payload, ctx)) == 1
+    assert threads != [threading.get_ident()]
+
+
+# ---------------- streaming ----------------
+
+SOURCE = "The capital of France is Paris and the river there is the Seine."
+
+
+def _embed_known_sentences(texts: list[str]) -> list[list[float]]:
+    """Only complete sentences from the source are close to it; fragments aren't."""
+    return [[1.0, 0.0] if t in SOURCE_SENTENCES else [0.0, 1.0] for t in texts]
+
+
+GROUNDED_REPLY = [
+    "The capital of France is the city of Paris.",
+    "The river that runs through Paris is the Seine.",
+    "Both of these facts come from the document.",
+]
+SOURCE_SENTENCES = {SOURCE, *GROUNDED_REPLY}
+
+
+def _stream(reply: str) -> str:
+    detector = EmbeddingGroundingDetector(embedder=_embed_known_sentences)
+    policy = (
+        PolicyBuilder()
+        .on_output()
+        .detect(detector)
+        .enforce(BlockEnforcer(min_severity=Severity.MEDIUM))
+        .build()
+    )
+    guard = StreamingPipeline(Pipeline(policy), scan_every_chars=20, holdback_chars=10)
+    ctx = Context(metadata={RETRIEVED_TEXT_KEY: SOURCE})
+    return "".join(guard.guard_sync(iter(reply), ctx))
+
+
+def test_a_grounded_reply_can_be_streamed():
+    """Mid-stream scans end, and may start, in the middle of a sentence."""
+    reply = " ".join(GROUNDED_REPLY * 60)  # long enough to trim the window
+    assert _stream(reply) == reply
+
+
+def test_an_ungrounded_reply_is_still_caught_at_the_end_of_the_stream():
+    with pytest.raises(SecurityError):
+        _stream(" ".join(GROUNDED_REPLY) + " Bananas are made of green cheese.")
