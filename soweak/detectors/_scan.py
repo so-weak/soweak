@@ -22,6 +22,13 @@ class Hit:
     encoding: str | None = None
 
 
+def _fold(text: str) -> str:
+    """Lower case, so that anything a case-insensitive regex takes for an ASCII
+    letter is that letter: the Kelvin sign, the long s, the Turkish i's."""
+    folded = text.casefold()
+    return folded if folded.isascii() else folded.replace("\u0131", "i").replace("\u0307", "")
+
+
 class ScanText:
     """One text, prepared once and then searched by many patterns."""
 
@@ -35,11 +42,20 @@ class ScanText:
                 ((run.start, run.end), normalize(run.text).text, run.encoding)
                 for run in decode_runs(text)
             ]
+        self._raw_folded = _fold(text)
+        self._plain_folded = (
+            self._raw_folded if self._plain.text == text else _fold(self._plain.text)
+        )
 
-    def finditer(self, regex: re.Pattern[str]) -> Iterator[Hit]:
+    def finditer(self, regex: re.Pattern[str], needs: tuple[str, ...] = ()) -> Iterator[Hit]:
+        """Matches of ``regex``. See :class:`~soweak.detectors.Pattern` for ``needs``."""
+
+        def worth_it(folded: str) -> bool:
+            return not needs or any(need in folded for need in needs)
+
         starts: list[int] = []
         ends: list[int] = []
-        for match in regex.finditer(self._raw):
+        for match in regex.finditer(self._raw) if worth_it(self._raw_folded) else ():
             starts.append(match.start())
             ends.append(match.end())
             yield Hit(match.span(), match.group())
@@ -48,7 +64,7 @@ class ScanText:
             before_end = bisect_left(starts, span[1])
             return before_end == 0 or ends[before_end - 1] <= span[0]
 
-        if self._plain.text != self._raw:
+        if self._plain.text != self._raw and worth_it(self._plain_folded):
             for match in regex.finditer(self._plain.text):
                 span = self._plain.original_span(*match.span())
                 if is_new(span):

@@ -63,7 +63,7 @@ class PatternMatchDetector(Detector):
             return
         scan = ScanText(text, undo_disguises=self._normalize)
         for regex, pat in self._compiled:
-            for hit in scan.finditer(regex):
+            for hit in scan.finditer(regex, pat.needs):
                 if pat.validator is not None and not pat.validator(hit.text):
                     continue
                 metadata = {"attack_type": pat.attack_type, "pattern": pat.regex}
