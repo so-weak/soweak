@@ -18,15 +18,15 @@ from __future__ import annotations
 
 import math
 import statistics
+from collections.abc import Iterable, Iterator
 from numbers import Real
-from typing import Any, Iterable, Iterator
+from typing import Any
 
 from soweak.core.content import document_text
 from soweak.core.detector import Detector, Signal
 from soweak.core.types import Boundary, Context, OwaspCategory, Payload, Severity
 from soweak.detectors.pattern_match import PatternMatchDetector
 from soweak.detectors.patterns import PROMPT_INJECTION_PACK
-
 
 # ---------------------------------------------------------------------------
 # document helpers
@@ -39,7 +39,9 @@ def _doc_metadata(doc: Any) -> dict[str, Any]:
         if isinstance(meta, dict):
             return meta
         # Treat top-level keys as metadata when no nested metadata exists.
-        return {k: v for k, v in doc.items() if k not in ("text", "page_content", "content", "body")}
+        return {
+            k: v for k, v in doc.items() if k not in ("text", "page_content", "content", "body")
+        }
     meta = getattr(doc, "metadata", None)
     if isinstance(meta, dict):
         return meta
@@ -59,8 +61,7 @@ def _doc_score(doc: Any) -> float | None:
 def _iter_docs(payload: Payload) -> Iterator[tuple[int, Any]]:
     raw = payload.raw
     if isinstance(raw, (list, tuple)):
-        for i, d in enumerate(raw):
-            yield i, d
+        yield from enumerate(raw)
 
 
 # ---------------------------------------------------------------------------
@@ -243,8 +244,7 @@ class ProvenanceDetector(Detector):
                     severity=Severity.MEDIUM,
                     confidence=0.95,
                     message=(
-                        f"document[{i}] lacks provenance "
-                        f"(none of {list(self._required)} set)"
+                        f"document[{i}] lacks provenance " f"(none of {list(self._required)} set)"
                     ),
                     metadata={"doc_index": i, "required_keys": list(self._required)},
                 )

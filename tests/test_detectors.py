@@ -6,11 +6,11 @@ import pytest
 
 from soweak import Boundary, Context, OwaspCategory, Payload, Severity
 from soweak.detectors import (
-    CanaryDetector,
     INPUT_DLP_PACK,
     PROMPT_INJECTION_PACK,
-    PatternMatchDetector,
     SYSTEM_PROMPT_EXTRACTION_PACK,
+    CanaryDetector,
+    PatternMatchDetector,
     input_dlp_detector,
     prompt_injection_detector,
     system_prompt_extraction_detector,
@@ -23,6 +23,7 @@ def ctx() -> Context:
 
 
 # ---------------- prompt injection ----------------
+
 
 @pytest.mark.parametrize(
     "text",
@@ -75,6 +76,7 @@ def test_prompt_injection_signal_shape(ctx: Context) -> None:
 
 # ---------------- input DLP ----------------
 
+
 @pytest.mark.parametrize(
     "text,attack_type",
     [
@@ -105,6 +107,7 @@ def test_input_dlp_no_match_on_plain_text(ctx: Context) -> None:
 
 # ---------------- system prompt extraction ----------------
 
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -122,6 +125,7 @@ def test_system_prompt_extraction_positives(text: str, ctx: Context) -> None:
 
 
 # ---------------- canary ----------------
+
 
 def test_canary_hits_output(ctx: Context) -> None:
     det = CanaryDetector(tokens=["x7K2-PRODSEC-9F4E"])

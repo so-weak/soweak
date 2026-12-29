@@ -25,7 +25,7 @@ Recommended use::
 from __future__ import annotations
 
 import re
-from typing import Iterable, Iterator
+from collections.abc import Iterable, Iterator
 
 from soweak.core.detector import Detector, Signal
 from soweak.core.types import Boundary, Context, OwaspCategory, Payload, Severity

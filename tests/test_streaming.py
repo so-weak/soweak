@@ -59,6 +59,7 @@ def test_repetition_default_boundaries():
 
 def test_repetition_validates_min_repeats():
     import pytest
+
     with pytest.raises(ValueError):
         RepetitionDetector(min_repeats=1)
 

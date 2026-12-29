@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 
 from soweak import (
+    BlockEnforcer,
     Boundary,
     Context,
     IndirectInjectionDetector,
@@ -16,7 +17,6 @@ from soweak import (
     RetrievalAnomalyDetector,
     Severity,
     TenantIsolationDetector,
-    BlockEnforcer,
 )
 
 

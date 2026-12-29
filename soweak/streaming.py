@@ -9,7 +9,7 @@ can early-terminate.
 from __future__ import annotations
 
 import re
-from typing import Iterable, Iterator
+from collections.abc import Iterable, Iterator
 
 from soweak.core.detector import Detector, Signal
 from soweak.core.types import Boundary, Context, OwaspCategory, Payload, Severity
@@ -46,8 +46,7 @@ class RepetitionDetector(Detector):
         self._name = name
         # Pre-compile one regex per unit size.
         self._patterns: tuple[re.Pattern[str], ...] = tuple(
-            re.compile(rf"(.{{{n},{n}}})\1{{{min_repeats - 1},}}", re.DOTALL)
-            for n in unit_sizes
+            re.compile(rf"(.{{{n},{n}}})\1{{{min_repeats - 1},}}", re.DOTALL) for n in unit_sizes
         )
 
     @property

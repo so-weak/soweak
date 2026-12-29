@@ -15,7 +15,6 @@ from soweak import (
 )
 from soweak.grounding import RETRIEVED_DOCS_KEY, RETRIEVED_TEXT_KEY
 
-
 # ---------------- CitationRequiredDetector ----------------
 
 
@@ -77,9 +76,7 @@ def test_grounding_flags_ungrounded_sentence():
     det = GroundingDetector(min_overlap=0.5, min_sentence_tokens=3)
     ctx = Context(
         metadata={
-            RETRIEVED_TEXT_KEY: (
-                "Bananas are yellow tropical fruits. They grow in clusters."
-            )
+            RETRIEVED_TEXT_KEY: ("Bananas are yellow tropical fruits. They grow in clusters.")
         }
     )
     output = (
@@ -93,10 +90,7 @@ def test_grounding_flags_ungrounded_sentence():
 
 def test_grounding_skipped_without_retrieval_context():
     det = GroundingDetector()
-    assert (
-        list(det.inspect(Payload(Boundary.OUTPUT, text="anything goes"), Context()))
-        == []
-    )
+    assert list(det.inspect(Payload(Boundary.OUTPUT, text="anything goes"), Context())) == []
 
 
 def test_grounding_reads_from_documents_list():
@@ -133,7 +127,9 @@ def test_grounding_skips_partial_scans():
     cut = "Refunds are issued within thirty days of purchase. Contact support team members through"
     det = GroundingDetector()
     assert list(det.inspect(Payload(Boundary.OUTPUT, text=cut), ctx))
-    assert not list(det.inspect(Payload(Boundary.OUTPUT, text=cut, metadata={"partial": True}), ctx))
+    assert not list(
+        det.inspect(Payload(Boundary.OUTPUT, text=cut, metadata={"partial": True}), ctx)
+    )
 
 
 def test_grounding_splits_sentences_at_fullwidth_marks():

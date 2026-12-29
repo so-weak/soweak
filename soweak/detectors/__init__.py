@@ -22,7 +22,6 @@ from soweak.detectors.patterns import (
     PatternPack,
 )
 
-
 # ---------- input boundary (LLM01 / LLM02 / LLM07) ----------
 
 

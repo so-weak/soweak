@@ -18,12 +18,11 @@ The grounding detector reads the retrieval context from
 from __future__ import annotations
 
 import re
-from typing import Iterable, Iterator
+from collections.abc import Iterable, Iterator
 
 from soweak.core.content import join_documents
 from soweak.core.detector import Detector, Signal
 from soweak.core.types import Boundary, Context, OwaspCategory, Payload, Severity
-
 
 #: Default citation patterns recognised: ``[ref]``, ``[1]``, ``(1)``, ``[doc-id]``.
 DEFAULT_CITATION_REGEX = r"\[[\w_:-]+\]|\(\d{1,3}\)"

@@ -17,9 +17,6 @@ from soweak import (
 )
 from soweak.detectors import (
     OUTPUT_DLP_PACK,
-    OUTPUT_HTML_PACK,
-    OUTPUT_SHELL_PACK,
-    OUTPUT_SQL_PACK,
     output_dlp_detector,
     output_html_detector,
     output_shell_detector,
@@ -89,7 +86,7 @@ def test_output_dlp_inherits_input_patterns() -> None:
         "<script>alert('xss')</script>",
         '<p onclick="bad()">hi</p>',
         '<a href="javascript:alert(1)">click</a>',
-        "<iframe src=\"http://evil\"></iframe>",
+        '<iframe src="http://evil"></iframe>',
         '<meta http-equiv="refresh" content="0;url=http://evil">',
         "color: red; width: expression(alert(1));",
     ],
