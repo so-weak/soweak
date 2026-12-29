@@ -84,7 +84,7 @@ Adding a new module means deciding which directory it belongs in:
 ## Setup
 
 ```bash
-git clone https://github.com/SoubhikGhosh/soweak.git
+git clone https://github.com/so-weak/soweak.git
 cd soweak
 python -m venv venv && source venv/bin/activate
 pip install -e ".[dev,all]"

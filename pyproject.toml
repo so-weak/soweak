@@ -1,13 +1,14 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=77.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "soweak"
-version = "3.11.0"
-description = "OWASP LLM Top 10 security middleware framework for Python: input/output/retrieval/tool-call boundary hooks, prompt-injection detection, canary-based system-prompt leakage detection, audit logging, and adapters for LangChain, OpenAI, and Google Gemini."
+version = "3.12.0"
+description = "Zero-dependency LLM security middleware for Python: prompt-injection and secret scanning, tool-call and data-flow control, MCP guarding, streaming redaction, budgets and audit logs for OpenAI, Anthropic, Google Gen AI and LangChain."
 readme = "README.md"
-license = {text = "Apache-2.0"}
+license = "Apache-2.0"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [
     {name = "Soubhik Ghosh", email = "99ghoshsoubhik@gmail.com"},
@@ -44,6 +45,9 @@ keywords = [
     "output-filtering",
     "audit-log",
     "policy-engine",
+    "mcp",
+    "mcp-security",
+    "agent-security",
     "llm",
     "genai",
     "nlp",
@@ -53,7 +57,6 @@ classifiers = [
     "Intended Audience :: Developers",
     "Intended Audience :: Information Technology",
     "Intended Audience :: Science/Research",
-    "License :: OSI Approved :: Apache Software License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.10",
@@ -79,6 +82,9 @@ langchain = [
 ]
 openai = [
     "openai>=1.0.0",
+]
+genai = [
+    "google-genai>=1.0.0",
 ]
 google = [
     "google-generativeai>=0.3.0",
@@ -108,6 +114,7 @@ anthropic = [
 all = [
     "langchain-core>=0.1.0",
     "openai>=1.0.0",
+    "google-genai>=1.0.0",
     "google-generativeai>=0.3.0",
     "anthropic>=0.34.0",
     "opentelemetry-api>=1.20.0",
@@ -125,6 +132,7 @@ dev = [
     "ruff>=0.4.0",
     "build>=1.0.0",
     "twine>=5.0.0",
+    "opentelemetry-sdk>=1.20.0",
 ]
 docs = [
     "mkdocs>=1.5.0",
@@ -133,12 +141,12 @@ docs = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/SoubhikGhosh/soweak"
-Documentation = "https://github.com/SoubhikGhosh/soweak#readme"
-Repository = "https://github.com/SoubhikGhosh/soweak"
-Issues = "https://github.com/SoubhikGhosh/soweak/issues"
-Changelog = "https://github.com/SoubhikGhosh/soweak/blob/main/CHANGELOG.md"
-Roadmap = "https://github.com/SoubhikGhosh/soweak/blob/main/ROADMAP.md"
+Homepage = "https://github.com/so-weak/soweak"
+Documentation = "https://github.com/so-weak/soweak#readme"
+Repository = "https://github.com/so-weak/soweak"
+Issues = "https://github.com/so-weak/soweak/issues"
+Changelog = "https://github.com/so-weak/soweak/blob/main/CHANGELOG.md"
+Roadmap = "https://github.com/so-weak/soweak/blob/main/ROADMAP.md"
 
 [project.scripts]
 soweak = "soweak.cli:main"

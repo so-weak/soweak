@@ -51,7 +51,12 @@ _SEVERITY_WEIGHT: dict[Severity, float] = {
 
 
 class OwaspCategory(str, Enum):
-    """OWASP Top 10 for LLM Applications (2025)."""
+    """OWASP Top 10 for LLM Applications.
+
+    Values are the ids of the 2025 list, which policies and audit logs already
+    use. OWASP renumbered the list in August 2026; :attr:`id_2026` gives the
+    current id.
+    """
 
     LLM01_PROMPT_INJECTION = "LLM01"
     LLM02_SENSITIVE_INFO = "LLM02"
@@ -63,6 +68,26 @@ class OwaspCategory(str, Enum):
     LLM08_VECTOR_EMBEDDING = "LLM08"
     LLM09_MISINFORMATION = "LLM09"
     LLM10_UNBOUNDED_CONSUMPTION = "LLM10"
+
+    @property
+    def id_2026(self) -> str:
+        """The matching id in the OWASP GenAI LLM Top 10 2026, e.g. ``"LLM03:2026"``."""
+        return f"LLM{_RANK_2026[self.value]:02d}:2026"
+
+
+#: 2025 id -> position in the 2026 list.
+_RANK_2026: dict[str, int] = {
+    "LLM01": 1,  # Prompt Injection
+    "LLM02": 2,  # Sensitive Information Disclosure
+    "LLM03": 4,  # Supply Chain
+    "LLM04": 5,  # Data and Model Poisoning
+    "LLM05": 10,  # Improper Output Handling
+    "LLM06": 3,  # Excessive Agency
+    "LLM07": 8,  # System Prompt Leakage, now Hidden Context Exposure
+    "LLM08": 9,  # Vector and Embedding Weaknesses
+    "LLM09": 7,  # Misinformation
+    "LLM10": 6,  # Unbounded Consumption
+}
 
 
 @dataclass

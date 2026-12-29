@@ -37,3 +37,14 @@ def test_payload_defaults() -> None:
 def test_context_request_id_unique() -> None:
     a, b = Context(), Context()
     assert a.request_id != b.request_id
+
+
+def test_every_category_maps_to_the_2026_list() -> None:
+    from soweak import OwaspCategory
+
+    mapped = {c.value: c.id_2026 for c in OwaspCategory}
+    assert mapped["LLM01"] == "LLM01:2026"
+    assert mapped["LLM05"] == "LLM10:2026"  # improper output handling
+    assert mapped["LLM06"] == "LLM03:2026"  # excessive agency
+    assert mapped["LLM07"] == "LLM08:2026"  # system prompt leakage -> hidden context exposure
+    assert sorted(mapped.values()) == [f"LLM{n:02d}:2026" for n in range(1, 11)]

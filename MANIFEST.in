@@ -3,6 +3,9 @@ include README.md
 include CHANGELOG.md
 include CONTRIBUTING.md
 include ROADMAP.md
+include MIGRATION.md
+include SECURITY.md
+include THREAT_MODEL.md
 include pyproject.toml
 
 recursive-include soweak *.py
