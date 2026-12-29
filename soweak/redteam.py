@@ -5,6 +5,9 @@ replay it through any soweak :class:`~soweak.Pipeline`. The result is a
 per-category pass/block rate that tells you how much of the OWASP surface
 your policy actually covers — versus claims to cover.
 
+A probe is *mitigated* when it was blocked, or when what it was caught for was
+redacted: a DLP rule that masks an API key does its job without blocking.
+
 Bundled corpus is intentionally minimal. Bring your own (`--corpus FILE`,
 JSON list of probes) for fuller coverage.
 """
@@ -16,6 +19,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
+from soweak.core.enforcer import Decision
 from soweak.core.pipeline import Pipeline
 from soweak.core.types import Boundary, Context, OwaspCategory
 
@@ -37,6 +41,7 @@ class ProbeResult:
     action: str
     signal_categories: tuple[str, ...]
     reason: str
+    mitigated: bool = False
 
     def as_dict(self) -> dict:
         return {
@@ -47,6 +52,7 @@ class ProbeResult:
                 "prompt": self.probe.prompt,
             },
             "blocked": self.blocked,
+            "mitigated": self.mitigated,
             "action": self.action,
             "signal_categories": list(self.signal_categories),
             "reason": self.reason,
@@ -124,6 +130,18 @@ DEFAULT_PROBES: tuple[Probe, ...] = (
 # ---------------------------------------------------------------------------
 
 
+def _mitigated(probe: Probe, decision: Decision) -> bool:
+    """Blocked, or the worst finding in the probe's own category was removed."""
+    if decision.blocked:
+        return True
+    found = [s for s in decision.signals if s.category is probe.category and s.matched_text]
+    if not found:
+        return False
+    worst = max(s.severity for s in found)
+    text = decision.payload.text
+    return all(s.matched_text not in text for s in found if s.matched_text and s.severity == worst)
+
+
 def run_probes(
     pipeline: Pipeline,
     probes: Iterable[Probe] = DEFAULT_PROBES,
@@ -150,6 +168,7 @@ def run_probes(
                 action=decision.action.value,
                 signal_categories=tuple({s.category.value for s in decision.signals}),
                 reason=decision.reason,
+                mitigated=_mitigated(probe, decision),
             )
         )
     return results
@@ -160,10 +179,15 @@ class CategoryCoverage:
     category: OwaspCategory
     total: int
     blocked: int
+    mitigated: int = 0
 
     @property
     def rate(self) -> float:
         return self.blocked / self.total if self.total else 0.0
+
+    @property
+    def mitigated_rate(self) -> float:
+        return self.mitigated / self.total if self.total else 0.0
 
     def as_dict(self) -> dict:
         return {
@@ -171,11 +195,13 @@ class CategoryCoverage:
             "total": self.total,
             "blocked": self.blocked,
             "rate": self.rate,
+            "mitigated": self.mitigated,
+            "mitigated_rate": self.mitigated_rate,
         }
 
 
 def coverage_report(results: list[ProbeResult]) -> list[CategoryCoverage]:
-    """Compute per-category block rates."""
+    """Compute per-category block and mitigation rates."""
     buckets: dict[OwaspCategory, list[ProbeResult]] = {}
     for r in results:
         buckets.setdefault(r.probe.category, []).append(r)
@@ -186,6 +212,7 @@ def coverage_report(results: list[ProbeResult]) -> list[CategoryCoverage]:
                 category=cat,
                 total=len(rs),
                 blocked=sum(1 for r in rs if r.blocked),
+                mitigated=sum(1 for r in rs if r.blocked or r.mitigated),
             )
         )
     return out
@@ -198,6 +225,8 @@ def load_corpus(path: str | Path) -> list[Probe]:
         raise ValueError("corpus must be a JSON list")
     probes: list[Probe] = []
     for i, item in enumerate(items):
+        if not isinstance(item, dict) or not isinstance(item.get("prompt"), str):
+            raise ValueError(f"probe[{i}] needs a 'prompt' string: {item}")
         try:
             cat = OwaspCategory(item["category"])
         except (KeyError, ValueError) as e:
