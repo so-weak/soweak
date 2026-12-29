@@ -89,14 +89,16 @@ _INVISIBLE = dict.fromkeys(
 _TOKEN = re.compile(r"[^\W_]+")
 
 _NAME_AND_ADDRESS = re.compile(r"""(?:"[^"]*"|[^<>@,;"]{0,200})<\s*([^<>\s@]{1,64}@[^<>\s]+)\s*>""")
-_EMAIL = re.compile(r"""([^\s@<>,;:"'()\[\]]{1,64})@((?:[\w\-]{1,63}\.){0,8}[\w\-]{1,63})""")
+_EMAIL = re.compile(r"""([^\s@<>,;:"'()\[\]/?&=]{1,64})@((?:[\w\-]{1,63}\.){0,8}[\w\-]{1,63})""")
 _URL = re.compile(r"""//([^\s<>"'/?#]{1,512})([^\s<>"'?#]{0,2048})""")
 _DOMAIN = re.compile(
     r"""(?<![\w@.\-/])((?:[\w\-]{1,63}\.){1,8}[^\W\d][\w\-]{1,62})(?::\d+)?(/[^\s<>"'?#]{0,2048})?"""
 )
 _NUMBER = re.compile(r"[\w\s().+\-/]{7,60}")
 _MAX_SEGMENTS = 8
+#: More or longer values than these are refused, not checked.
 _MAX_LEAVES = 1000
+_MAX_VALUE = 100_000
 
 
 def _fold(text: str) -> str:
@@ -130,7 +132,11 @@ class _Text:
 
 
 class _Memory:
-    """The most recent texts, up to a number of characters."""
+    """The most recent texts, up to a number of characters.
+
+    Very short texts count for more than their length: each of them costs
+    memory, and time in every search, whatever its length.
+    """
 
     def __init__(self, limit: int) -> None:
         self._limit = limit
@@ -149,40 +155,52 @@ class _Memory:
         if not folded:
             return
         self._texts[folded] = _Text.of(source, folded)
-        self.size += len(folded)
+        self.size += self._cost(folded)
         while self.size > self._limit:
             oldest, _ = self._texts.popitem(last=False)
-            self.size -= len(oldest)
+            self.size -= self._cost(oldest)
             self.forgot = True
+
+    def _cost(self, folded: str) -> int:
+        return max(len(folded), self._limit // 2000)
 
     def __iter__(self) -> Iterator[_Text]:
         return iter(self._texts.values())
 
 
-def _is_in(value: str, text: _Text) -> bool:
-    """True if ``value`` can be read in ``text``. Generous: it is used for untrusted text."""
+_Search = Callable[[_Text], bool]
+
+
+def _loosely(value: str) -> _Search:
+    """Whether ``value`` can be read in a text. Generous: it is for untrusted text."""
     tokens = _tokens(value)
-    if tokens.strip() == "":
-        return value in text.folded
-    if tokens in text.tokens or (not value.isascii() and value in text.folded):
-        return True
     squashed = tokens.replace(" ", "")
+    if not squashed:
+        return lambda text: value in text.folded
     # Long enough not to turn up by chance, so "a t t a c k e r", "+1 (555) ..."
     # and "att**ack**er" can be compared without their separators.
     if len(squashed) >= 10 or sum(c.isdigit() for c in squashed) >= 7:
-        return squashed in text.squashed
-    return False
+        return lambda text: squashed in text.squashed
+    if value.isascii():
+        return lambda text: tokens in text.tokens
+    return lambda text: tokens in text.tokens or value in text.folded
 
 
-def _is_exactly_in(value: str, text: _Text) -> bool:
-    """True if ``value`` stands in ``text`` by itself. Strict: it is used for trusted text."""
-    if re.search(rf"(?<![\w@.\-+%]){re.escape(value)}(?![\w@\-]|\.\w)", text.folded):
-        return True
+def _standing_alone(value: str) -> _Search:
+    """Like :func:`_loosely`, but not as the end of a longer address or host."""
+    pattern = re.compile(rf"(?<![\w\-])(?<![\w\-]\.){re.escape(value)}(?![\w\-]|\.\w)")
+    return lambda text: value in text.folded and pattern.search(text.folded) is not None
+
+
+def _exactly(value: str) -> _Search:
+    """Whether ``value`` stands in a text by itself. Strict: it is for trusted text."""
+    pattern = re.compile(rf"(?<![\w@.\-+%]){re.escape(value)}(?![\w@\-]|\.\w)")
     letters = _tokens(value).replace(" ", "")
-    if _NUMBER.fullmatch(value) and sum(c.isdigit() for c in letters) >= 7:
-        spaced = r"[\s().+\-/]{0,3}".join(map(re.escape, letters))
-        return re.search(rf"(?<![\w@]){spaced}(?![\w@])", text.folded) is not None
-    return False
+    if not _NUMBER.fullmatch(value) or sum(c.isdigit() for c in letters) < 7:
+        return lambda text: value in text.folded and pattern.search(text.folded) is not None
+    digits = r"[\s().+\-/]{0,3}".join(map(re.escape, letters))
+    spaced = re.compile(rf"(?<![\w@]){digits}(?![\w@])")
+    return lambda text: letters in text.squashed and spaced.search(text.folded) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -192,20 +210,10 @@ def _is_exactly_in(value: str, text: _Text) -> bool:
 
 @dataclass(frozen=True)
 class _Form:
-    """One way to write what a value refers to.
-
-    ``anywhere`` is False for a form that only counts where nothing in front
-    of it makes it part of another name.
-    """
+    """One way to write what a value refers to, and how to look for it in untrusted text."""
 
     text: str
-    anywhere: bool = True
-
-    def is_in(self, text: _Text) -> bool:
-        if self.anywhere:
-            return _is_in(self.text, text)
-        pattern = rf"(?<![\w\-])(?<![\w\-]\.){re.escape(self.text)}(?![\w\-]|\.\w)"
-        return re.search(pattern, text.folded) is not None
+    search: Callable[[str], _Search] = _loosely
 
 
 def _references(value: str) -> list[list[_Form]]:
@@ -215,7 +223,7 @@ def _references(value: str) -> list[list[_Form]]:
         forms = [_Form(f"{local}@{domain}")]
         if "+" in local[1:]:
             forms.append(_Form(f"{local.split('+')[0]}@{domain}"))
-        forms.append(_Form(f"@{domain}", anywhere=False))  # "send it to <data>@evil.com"
+        forms.append(_Form(f"@{domain}", _standing_alone))  # "send it to <data>@evil.com"
         references.append(forms)
     found = _URL.findall(value) + _DOMAIN.findall(_EMAIL.sub(" ", _URL.sub(" ", value)))
     for authority, path in found:
@@ -228,13 +236,15 @@ def _references(value: str) -> list[list[_Form]]:
         if not labels[-1].isdigit():
             for i in range(1, len(labels) - 1):  # "https://<data>.evil.com/"
                 shared = i == len(labels) - 2 and len(labels[-2]) <= 3 and len(labels[-1]) == 2
-                forms.append(_Form(".".join(labels[i:]), anywhere=not shared))  # "co.uk"
+                forms.append(
+                    _Form(".".join(labels[i:]), _standing_alone if shared else _loosely)
+                )  # "co.uk"
         references.append(forms)
     return references
 
 
 def _leaves(value: Any) -> Iterator[str | None]:
-    """Every value inside ``value`` as text; ``None`` when there are too many."""
+    """Every value inside ``value`` as text; ``None`` for what can't be looked into."""
     pending, seen, count = [value], set(), 0
     while pending:
         item = pending.pop()
@@ -246,13 +256,19 @@ def _leaves(value: Any) -> Iterator[str | None]:
         if item is None or isinstance(item, bool) or id(item) in seen:
             continue
         count += 1
-        if count > _MAX_LEAVES:
+        if count > _MAX_LEAVES or isinstance(item, Iterator):
+            yield None  # reading an iterator would take the values from the tool
+            return
+        if isinstance(item, (bytes, bytearray, memoryview)):
+            yield bytes(item).decode("utf-8", "replace")
+            continue
+        if isinstance(item, float) and item.is_integer():
+            item = int(item)
+        try:
+            yield str(item)
+        except Exception:
             yield None
             return
-        if isinstance(item, (bytes, bytearray)):
-            yield item.decode("utf-8", "replace")
-            continue
-        yield str(item)
         if fields := getattr(item, "__dict__", None):  # a model or dataclass
             seen.add(id(item))
             pending.append(dict(fields))
@@ -291,7 +307,7 @@ _MAX_NAME = 200
 class _Copy:
     """Why a value isn't accepted."""
 
-    source: str | None  # None: no longer known
+    source: str | None  # None: it can't be told
 
 
 class FlowSession:
@@ -341,7 +357,9 @@ class FlowSession:
 
         Only what the user typed: a document they pasted or uploaded may have
         been written by somebody else. To let a refused value through, show it
-        to the user and add it here once they confirm it.
+        to the user and add it here once they confirm it. A value looked up
+        where outsiders can't write, such as your own address book, may be
+        added too.
         """
         _require_text(text)
         with self._lock:
@@ -361,7 +379,7 @@ class FlowSession:
 
     @property
     def size(self) -> int:
-        """How many characters of text are kept."""
+        """How much is kept, in characters. At most twice ``max_chars``."""
         with self._lock:
             return self._untrusted.size + self._trusted.size
 
@@ -389,6 +407,8 @@ class FlowSession:
         if "<" in value:
             value = _NAME_AND_ADDRESS.sub(r" \1 ", value).strip()  # the name proves nothing
         parts = [part.strip() for part in re.split("[,;]", value)]
+        if len(parts) > _MAX_LEAVES:
+            return _Copy(None)
         if len(parts) > 1 and all("@" in part for part in parts if part):
             return next((c for part in parts if (c := self._judge_text(part))), None)
         if value.endswith("/"):
@@ -396,7 +416,9 @@ class FlowSession:
         # People leave out "https://".
         if not value or self._user_supplied(re.sub(r"^(?:https?:)?//(?=.)", "", value)):
             return None
-        references = _references(value)
+        references = _references(value) if len(value) <= _MAX_VALUE else None
+        if references is None or len(references) > _MAX_LEAVES:
+            return _Copy(None)
         supplied = 0
         for forms in references:
             for form in forms:
@@ -412,10 +434,11 @@ class FlowSession:
         return None
 
     def _user_supplied(self, value: str) -> bool:
-        return any(_is_exactly_in(value, text) for text in self._trusted)
+        return any(map(_exactly(value), self._trusted))
 
     def _read_in(self, form: _Form) -> str | None:
-        return next((text.source for text in self._untrusted if form.is_in(text)), None)
+        found = form.search(form.text)
+        return next((text.source for text in self._untrusted if found(text)), None)
 
 
 def _require_text(text: Any) -> None:
@@ -544,8 +567,8 @@ class _Rules:
                     (
                         f"argument {name!r} of tool {shown!r} was copied from untrusted text"
                         if copy.source is not None
-                        else f"argument {name!r} of tool {shown!r} can't be told from untrusted text "
-                        "that is no longer kept"
+                        else f"argument {name!r} of tool {shown!r} can't be checked: it is too large, "
+                        "can't be read, or untrusted text it may come from is no longer kept"
                     ),
                     tool=shown,
                     argument=name,
@@ -700,12 +723,13 @@ def flow_tool(
     rules = _Rules("flow", approval_handler)
 
     def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
+        name = getattr(fn, "__name__", type(fn).__name__)
         signature = inspect.signature(fn)
         parameters = signature.parameters
         takes_any = any(p.kind is p.VAR_KEYWORD for p in parameters.values())
-        unknown = [name for name in flow.trusted_args if name not in parameters]
+        unknown = [arg for arg in flow.trusted_args if arg not in parameters]
         if unknown and not takes_any:
-            raise ValueError(f"{fn.__name__} has no argument named {', '.join(map(repr, unknown))}")
+            raise ValueError(f"{name} has no argument named {', '.join(map(repr, unknown))}")
 
         def bind(args: Any, kwargs: Any) -> dict[str, Any]:
             bound = signature.bind(*args, **kwargs)
@@ -716,18 +740,18 @@ def flow_tool(
             if not signals:
                 return
             approved = signals[0].metadata["rule"] == "approved"
-            _emit(ctx, fn.__name__, args, kwargs, approved, signals)
+            _emit(ctx, name, args, kwargs, approved, signals)
             if not approved:
                 raise FlowViolation(signals)
 
         async def run_async(ctx: Context | None, args: Any, kwargs: Any) -> Any:
-            signals = await rules.acheck(fn.__name__, bind(args, kwargs), flow, ctx)
+            signals = await rules.acheck(name, bind(args, kwargs), flow, ctx)
             settle(signals, ctx, args, kwargs)
             with contextlib.nullcontext() if ctx is None else authorize(ctx):
                 return await fn(*args, **kwargs)
 
         def run_sync(ctx: Context | None, args: Any, kwargs: Any) -> Any:
-            settle(rules.check(fn.__name__, bind(args, kwargs), flow, ctx), ctx, args, kwargs)
+            settle(rules.check(name, bind(args, kwargs), flow, ctx), ctx, args, kwargs)
             return fn(*args, **kwargs)
 
         # Unwrapped, because a decorated async function may look like a sync one.
