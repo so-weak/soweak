@@ -5,6 +5,7 @@ Each of these once reached the model or the caller without being checked.
 
 from __future__ import annotations
 
+import inspect
 from dataclasses import dataclass
 from typing import Any
 
@@ -114,7 +115,7 @@ def test_responses_shell_commands_are_redacted_in_place(pipeline: Pipeline) -> N
     item = {"id": "i", "call_id": "c", "status": "completed", "type": "shell_call"}
     client = _openai(Wire(_response_with({**item, "action": action})), pipeline)
     resp = client.responses.create(model="m", input="hi")
-    assert resp.output[0].action.commands == ["curl -H [REDACTED] x"]
+    assert resp.model_dump()["output"][0]["action"]["commands"] == ["curl -H [REDACTED] x"]
 
 
 def test_responses_stream_holds_shell_commands_until_checked(pipeline: Pipeline) -> None:
@@ -294,6 +295,8 @@ def test_responses_tool_results_are_checked(pipeline: Pipeline, item: dict[str, 
 def test_prompt_template_variables_are_checked(pipeline: Pipeline) -> None:
     wire = Wire(_responses())
     client = _openai(wire, pipeline)
+    if "prompt" not in inspect.signature(client.unguarded.responses.create).parameters:
+        pytest.skip("this openai has no prompt templates")
     client.responses.create(
         model="m", prompt={"id": "pmpt_1", "variables": {"q": f"why {SECRET}", "lang": "en"}}
     )
@@ -356,6 +359,8 @@ def test_stream_settings_can_be_changed_on_the_client(pipeline: Pipeline) -> Non
 def test_anthropic_count_tokens_is_scanned(pipeline: Pipeline) -> None:
     wire = Wire({"input_tokens": 3})
     client = _anthropic(wire, pipeline)
+    if not hasattr(client.unguarded.messages, "count_tokens"):
+        pytest.skip("this anthropic cannot count tokens")
     assert client.messages.count_tokens(model="m", messages=_user(SECRET)).input_tokens == 3
     assert SECRET not in wire.sent
 
@@ -563,17 +568,27 @@ async def test_genai_runs_guarded_async_tools(pipeline: Pipeline) -> None:
 
     ran = []
 
-    @guarded_tool(scopes=["web"])
     async def fetch(url: str) -> str:
         """Fetch a page."""
         ran.append(url)
         return INJECTION
 
+    # Older SDKs can't read annotations that are strings.
+    fetch.__annotations__ = {"url": str, "return": str}
     call = {"functionCall": {"name": "fetch", "args": {"url": "https://example.com"}}}
     client = _genai(Wire(_candidates(call)), pipeline)
-    with authorize(Context(metadata={"granted_scopes": {"web"}})):
-        with pytest.raises(SecurityError):  # the page's text is checked before the model sees it
-            await client.aio.models.generate_content(
-                model="m", contents="hi", config={"tools": [fetch]}
-            )
+    config = {"tools": [guarded_tool(scopes=["web"])(fetch)]}
+    context = Context(metadata={"granted_scopes": {"web"}})
+    # The page's text is checked before the model sees it.
+    with authorize(context), pytest.raises(SecurityError):
+        await client.aio.models.generate_content(model="m", contents="hi", config=config)
     assert ran == ["https://example.com"]
+
+
+def test_an_sdk_that_is_too_old_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    from soweak.adapters import _guard
+
+    monkeypatch.setattr(_guard, "version", lambda package: "1.9.3")
+    _guard.require_version("openai", "1.9", extra="openai")
+    with pytest.raises(ImportError, match=r"openai>=1\.66.*1\.9\.3.*soweak\[openai\]"):
+        _guard.require_version("openai", "1.66", extra="openai")

@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from typing import Any
 
 from soweak.adapters._google import ResponseStream, scan_response
-from soweak.adapters._guard import ContextSource, Guard, RequestScanner, Steps
+from soweak.adapters._guard import ContextSource, Guard, RequestScanner, Steps, require_version
 from soweak.adapters.errors import SecurityError
 from soweak.core.pipeline import Pipeline
 
@@ -24,9 +24,12 @@ try:  # pragma: no cover - optional dep
         import google.generativeai as genai  # noqa: F401
 except ImportError as e:  # pragma: no cover
     raise ImportError(
-        "gemini integration requires `google-generativeai>=0.3`; "
+        "gemini integration requires `google-generativeai>=0.8`; "
         "install with: pip install soweak[google]"
     ) from e
+
+
+require_version("google-generativeai", "0.8", extra="google")
 
 
 class SecureGemini:

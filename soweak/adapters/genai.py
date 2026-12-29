@@ -9,7 +9,14 @@ from __future__ import annotations
 from typing import Any
 
 from soweak.adapters._google import ResponseStream, scan_response
-from soweak.adapters._guard import ContextSource, Forwarding, Guard, RequestScanner, unchanged
+from soweak.adapters._guard import (
+    ContextSource,
+    Forwarding,
+    Guard,
+    RequestScanner,
+    require_version,
+    unchanged,
+)
 from soweak.adapters.errors import SecurityError
 from soweak.core.pipeline import Pipeline
 from soweak.core.types import Context
@@ -19,8 +26,11 @@ try:  # pragma: no cover - optional dep
     from google.genai.models import AsyncModels, Models
 except ImportError as e:  # pragma: no cover
     raise ImportError(
-        "this integration requires `google-genai>=1.0`; install with: pip install soweak[genai]"
+        "this integration requires `google-genai>=1.50`; install with: pip install soweak[genai]"
     ) from e
+
+
+require_version("google-genai", "1.50", extra="genai")
 
 
 class SecureGenAI(Forwarding):
@@ -59,9 +69,9 @@ class SecureGenAI(Forwarding):
     ) -> None:
         self._raw = client
         guard = Guard(pipeline, context, scan_every_chars, holdback_chars)
-        self.models = _Models(client.models, guard)
+        self.models = _Models(client.models, guard, owner=client)
         self.chats = Chats(modules=self.models)
-        self.aio = _Aio(client.aio, guard)
+        self.aio = _Aio(client.aio, guard, owner=client)
 
     @property
     def unguarded(self) -> Any:
@@ -72,9 +82,9 @@ class SecureGenAI(Forwarding):
 class _Aio(Forwarding):
     _forward = frozenset({"aclose", "files", "operations", "tunings"})
 
-    def __init__(self, aio: Any, guard: Guard) -> None:
+    def __init__(self, aio: Any, guard: Guard, owner: Any) -> None:
         self._raw = aio
-        self.models = _AsyncModels(aio.models, guard)
+        self.models = _AsyncModels(aio.models, guard, owner)
         self.chats = AsyncChats(modules=self.models)
 
 
@@ -144,9 +154,10 @@ def _refuse_the_rest(cls: type) -> type:
 
 @_refuse_the_rest
 class _Models(Models):
-    def __init__(self, models: Any, guard: Guard) -> None:
+    def __init__(self, models: Any, guard: Guard, owner: Any) -> None:
         super().__init__(models._api_client)
         self._guard = guard
+        self._owner = owner  # some SDK releases close a client that nobody refers to
 
     def generate_content(self, **kwargs: Any) -> Any:  # type: ignore[override]
         return _call(self._guard, super().generate_content, kwargs, stream=False)
@@ -163,9 +174,10 @@ class _Models(Models):
 
 @_refuse_the_rest
 class _AsyncModels(AsyncModels):
-    def __init__(self, models: Any, guard: Guard) -> None:
+    def __init__(self, models: Any, guard: Guard, owner: Any) -> None:
         super().__init__(models._api_client)
         self._guard = guard
+        self._owner = owner  # some SDK releases close a client that nobody refers to
 
     async def generate_content(self, **kwargs: Any) -> Any:  # type: ignore[override]
         return await _call(self._guard, super().generate_content, kwargs, stream=False)

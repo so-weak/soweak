@@ -23,6 +23,7 @@ from soweak.adapters._guard import (
     TextGates,
     clone,
     output_text,
+    require_version,
     tool_call,
     unchanged,
 )
@@ -36,6 +37,9 @@ except ImportError as e:  # pragma: no cover
         "anthropic integration requires `anthropic>=0.34`; "
         "install with: pip install soweak[anthropic]"
     ) from e
+
+
+require_version("anthropic", "0.34", extra="anthropic")
 
 
 class SecureAnthropic(Forwarding):

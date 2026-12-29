@@ -50,6 +50,12 @@ checked.
 reason. `SecureGenAI`, for the current `google-genai` SDK, does support
 automatic function calling and checks every call before it runs.
 
+### Older SDK versions are refused
+
+The adapters need `openai` 1.66, `anthropic` 0.34, `langchain-core` 0.3 or
+`google-generativeai` 0.8, or newer. With older versions some content can't be
+checked, so importing the adapter raises `ImportError`.
+
 ### Streams are held back slightly
 
 `StreamingPipeline.guard` used to emit text and scan it afterwards. Text is now

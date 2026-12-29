@@ -12,8 +12,10 @@ import copy
 import functools
 import inspect
 import json
+import re
 from collections.abc import AsyncIterator, Callable, Generator, Iterator
 from dataclasses import replace
+from importlib.metadata import PackageNotFoundError, version
 from typing import Any, Protocol, TypeVar
 
 from soweak.adapters.errors import SecurityError
@@ -26,6 +28,27 @@ from soweak.core.types import Boundary, Context, Payload
 T = TypeVar("T")
 Steps = Generator[Payload, Decision, T]
 ContextSource = Context | Callable[[], Context] | None
+
+
+def require_version(package: str, minimum: str, extra: str) -> None:
+    """Refuse an SDK release that the adapter can't guard completely.
+
+    Old releases hand over newer fields, such as tool calls, as plain dicts that
+    the adapter would not look into.
+    """
+
+    def numbers(text: str) -> list[int]:
+        return [int(n) for n in re.findall(r"\d+", text)[:3]]
+
+    try:
+        found = version(package)
+    except PackageNotFoundError:
+        return  # vendored or installed in an unusual way: nothing to compare
+    if numbers(found) < numbers(minimum):
+        raise ImportError(
+            f"this adapter requires {package}>={minimum}, found {found}; "
+            f"install with: pip install -U 'soweak[{extra}]'"
+        )
 
 
 class ToolAborted(BaseException):

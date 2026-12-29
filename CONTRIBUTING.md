@@ -209,8 +209,8 @@ Callers can pin with `pack.require_version("1.1")`.
 ## Documentation
 
 * Update `CHANGELOG.md` under the latest version's unreleased section.
-* Update `ROADMAP.md` if your change moves an OWASP category between
-  Strong / Partial / Build-time status.
+* Update the table in `THREAT_MODEL.md` if your change alters what is enforced and
+  what is a heuristic.
 * Update `THREAT_MODEL.md` if your defense changes the in-scope /
   out-of-scope boundary.
 * Update `MIGRATION.md` if you introduce a backward-incompatible change.

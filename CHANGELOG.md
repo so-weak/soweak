@@ -84,7 +84,9 @@ but requests that used to slip through may now be blocked or redacted.
 - `soweak` exits with `2` for unreadable files and failed imports.
 - `DEFAULT_PRICING` was checked against the vendors' price lists on 30 December
   2026.
-- The `langchain` extra needs `langchain-core` 0.3 or newer.
+- Minimum SDK versions, each tested: `openai` 1.66, `langchain-core` 0.3,
+  `google-generativeai` 0.8. `anthropic` stays at 0.34. An older SDK is refused
+  on import; with `openai` 1.0, for example, tool calls went unchecked.
 
 ### Packaging
 

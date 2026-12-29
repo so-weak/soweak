@@ -27,6 +27,7 @@ from soweak.adapters._guard import (
     drop_logprobs,
     output_text,
     read,
+    require_version,
     tool_call,
 )
 from soweak.adapters.errors import SecurityError
@@ -37,8 +38,11 @@ try:  # pragma: no cover - optional dep
     import openai  # noqa: F401  (presence check only)
 except ImportError as e:  # pragma: no cover
     raise ImportError(
-        "openai integration requires `openai>=1.0`; install with: pip install soweak[openai]"
+        "openai integration requires `openai>=1.66`; install with: pip install soweak[openai]"
     ) from e
+
+
+require_version("openai", "1.66", extra="openai")
 
 
 class SecureOpenAI(Forwarding):
