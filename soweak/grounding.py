@@ -229,6 +229,8 @@ class GroundingDetector(Detector):
         return self._iter(payload, ctx)
 
     def _iter(self, payload: Payload, ctx: Context) -> Iterator[Signal]:
+        if payload.metadata.get("partial"):
+            return  # mid-stream: sentences are cut off; the closing scan sees them all
         retrieval = _gather_retrieval(ctx)
         if not retrieval:
             return  # nothing to ground against

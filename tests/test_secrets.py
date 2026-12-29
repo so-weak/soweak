@@ -9,7 +9,16 @@ import random
 
 import pytest
 
-from soweak import Boundary, Context, Payload, Pipeline, Policy, RedactEnforcer, Severity
+from soweak import (
+    Boundary,
+    Context,
+    Payload,
+    Pipeline,
+    Policy,
+    RedactEnforcer,
+    Severity,
+    StreamingPipeline,
+)
 from soweak.detectors import INPUT_DLP_PACK, input_dlp_detector, output_dlp_detector
 
 A = "abcDEF123ghiJKL456mnoPQR789stuVWX012yzABC345defGHI678"
@@ -117,9 +126,28 @@ def test_cut_off_private_key_is_redacted_to_the_end(cut: int) -> None:
     assert _redact(f"here: {block}") == "here: [REDACTED]"
 
 
-def test_key_header_in_prose_does_not_swallow_the_rest() -> None:
-    text = f"A file with {BEGIN}{KEYS['RSA']} on top is a private key. Never commit it."
-    assert _redact(text).endswith(" on top is a private key. Never commit it.")
+def test_everything_after_an_unfinished_key_is_redacted() -> None:
+    """Without an END line there is no telling where the key stops."""
+    quoted = f"> {BEGIN}{KEYS['RSA']}\n> {KEY_BODY[:40]}\n> short\n"
+    assert _redact(f"see\n{quoted}") == "see\n> [REDACTED]"
+
+
+def test_two_keys_and_the_text_between_them() -> None:
+    block = f"{BEGIN}{KEYS['PKCS8']}\n{KEY_BODY}\n{END}{KEYS['PKCS8']}"
+    assert _redact(f"{block} and {block}.") == "[REDACTED] and [REDACTED]."
+
+
+@pytest.mark.parametrize("kind", ["PKCS8", "RSA"])
+@pytest.mark.parametrize("chunk", [1, 7, 64, 500])
+def test_private_key_never_leaves_a_stream(kind: str, chunk: int) -> None:
+    """The header may be scanned long before the body and the END line arrive."""
+    block = f"{BEGIN}{KEYS[kind]}\n{KEY_BODY}\n{END}{KEYS[kind]}"
+    text = f"Sure, here is the key:\n{block}\nKeep it safe."
+    policy = Policy.builder().on_output().detect(output_dlp_detector()).enforce(RedactEnforcer())
+    stream = StreamingPipeline(Pipeline(policy.build()), scan_every_chars=20)
+    chunks = (text[i : i + chunk] for i in range(0, len(text), chunk))
+    released = "".join(stream.guard_sync(chunks))
+    assert released == "Sure, here is the key:\n[REDACTED]\nKeep it safe."
 
 
 @pytest.mark.parametrize(

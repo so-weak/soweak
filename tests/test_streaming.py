@@ -59,3 +59,9 @@ def test_repetition_validates_min_repeats():
     import pytest
     with pytest.raises(ValueError):
         RepetitionDetector(min_repeats=1)
+
+
+def test_repetition_message_does_not_contain_the_text():
+    [signal] = _signals("hunter2xy-" * 30)
+    assert "hunter2" not in signal.message
+    assert "unit=" in signal.message

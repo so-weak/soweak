@@ -600,12 +600,10 @@ _INPUT_DLP_PATTERNS: tuple[Pattern, ...] = (
         flags=0,
     ),
     Pattern(
-        # The whole block. If the END line is missing (a stream was cut), all
-        # lines that look like key material, up to a partial one at the end.
-        regex=r"-----BEGIN\s{1,3}" + _PEM_LABEL + r"(?:"
-        r"[^-]*(?:-(?!----)[^-]*)*-----END\s{1,3}" + _PEM_LABEL + r"|(?:(?:\s|\\[nr])+"
-        r"(?:(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset):[^\n]*|[A-Za-z0-9+/=]{16,}))*"
-        r"(?:(?:\s|\\[nr])+[A-Za-z0-9+/=]+\s*\Z)?)",
+        # The whole block. Without an END line (in a stream it may arrive later)
+        # everything up to the end of the text.
+        regex=r"-----BEGIN\s{1,3}" + _PEM_LABEL
+        + r"[\s\S]*?(?:-----END\s{1,3}" + _PEM_LABEL + r"|\Z)",
         severity=Severity.CRITICAL,
         description="Private key block",
         confidence=0.99,

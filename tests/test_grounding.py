@@ -125,3 +125,12 @@ def test_grounding_validates_min_overlap():
         GroundingDetector(min_overlap=0.0)
     with pytest.raises(ValueError):
         GroundingDetector(min_overlap=1.5)
+
+
+def test_grounding_skips_partial_scans():
+    """Mid-stream, the last sentence is unfinished and the first may be cut too."""
+    ctx = Context(metadata={"retrieved_text": "Refunds are issued within thirty days of purchase."})
+    cut = "Refunds are issued within thirty days of purchase. Contact support team members through"
+    det = GroundingDetector()
+    assert list(det.inspect(Payload(Boundary.OUTPUT, text=cut), ctx))
+    assert not list(det.inspect(Payload(Boundary.OUTPUT, text=cut, metadata={"partial": True}), ctx))

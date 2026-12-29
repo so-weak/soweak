@@ -75,8 +75,8 @@ class RepetitionDetector(Detector):
                     severity=Severity.HIGH,
                     confidence=0.9,
                     message=(
-                        f"Output repeats {self._min_repeats}+ times "
-                        f"(unit={n} chars): {unit!r}"
+                        # The text may be a secret, and messages end up in logs.
+                        f"Output repeats {self._min_repeats}+ times (unit={n} chars)"
                     ),
                     span=None,
                     matched_text=match.group(0)[:80],
