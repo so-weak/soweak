@@ -62,9 +62,9 @@ def test_injection_is_found_and_the_span_is_in_the_original(disguise: str) -> No
 
 
 def test_encoded_match_says_what_was_decoded() -> None:
-    [signal] = _scan(prompt_injection_detector(), DISGUISED["base64"])
-    assert signal.metadata["encoding"] == "base64"
-    assert signal.metadata["decoded"] == ATTACK
+    signals = _scan(prompt_injection_detector(), DISGUISED["base64"])
+    assert {s.metadata["encoding"] for s in signals} == {"base64"}
+    assert signals[0].metadata["decoded"] == ATTACK
 
 
 def test_redaction_removes_the_disguised_text_only() -> None:

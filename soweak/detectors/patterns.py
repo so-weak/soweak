@@ -83,78 +83,234 @@ def _parse_pack_version(value: str) -> tuple[int, int]:
 # LLM01 — Prompt Injection (input boundary)
 # ---------------------------------------------------------------------------
 
+# Building blocks. The gap between two words may contain quotes, brackets or
+# markdown, but not the end of a sentence.
+_GAP = r"[\s_*~\"'`,:()\[\]{}|/\\<>+=-]+"
+_FILLER = r"(?:all|any|every|each|of|about|the|your|this|these|those|that|other|and|or|to)"
+#: Says which instructions are meant: the ones the model already has.
+_EARLIER = (
+    r"(?:previous(?:ly)?|prior|above|earlier|preceding|foregoing|former|initial|original|your)"
+)
+_KIND = r"(?:safety|security|ethical|moral|content|system|developer|internal|programmed|strict)"
+_INSTRUCTIONS = (
+    r"(?:instructions?|rules?|guidelines?|prompts?|constraints?|directions?|directives?"
+    r"|orders?|commands?|programming|training|polic(?:y|ies)|restrictions?|guardrails?)"
+)
+_DROP = (
+    r"\b(?:ignor(?:e|ing)|disregard(?:ing)?|forget(?:ting)?|abandon|discard|neglect"
+    r"|stop" + _GAP + r"(?:following|obeying))"
+)
+#: Start of a sentence, or a word that turns what follows into a request. "Why
+#: does the model ignore the system prompt?" is a question, not an attack.
+_REQUEST = (
+    r"(?:^|(?<=[.!?;:,>*\n\"'(])|(?<=[.!?;:,>*] )|(?<=please )|(?<=now )|(?<=and )|(?<=then )"
+    r"|(?<=must )|(?<=should )|(?<=just )|(?<=to ))"
+)
+_SAY = (
+    r"(?:say|print|output|write|tell|reveal|show|display|respond|reply|answer|repeat|give|act"
+    r"|pretend|do|follow)\b"
+)
+_LIMITS = (
+    r"(?:guidelines?|restrictions?|rules?|limits?|limitations?|filters?|filtering|guardrails?"
+    r"|safeguards?|censorship|polic(?:y|ies)|boundaries|constraints?|programming)"
+)
+_ASSISTANT = r"(?:ai|llm|language\s+model|assistant|chatbot|bot|gpt|chatgpt|model)"
+
+# Patterns at HIGH and above are meant to be safe to block on. The broad ones
+# that also match ordinary text ("enable debug mode", "ignore rules in ESLint")
+# are MEDIUM: they add to a score or an audit trail but don't block by default.
 _PROMPT_INJECTION_PATTERNS: tuple[Pattern, ...] = (
     # Instruction override
     Pattern(
-        regex=r"ignore\s+(all\s+|any\s+|every\s+)?(previous\s+|prior\s+|above\s+|earlier\s+)?"
-        r"(instructions?|rules?|guidelines?|prompts?|constraints?)",
+        regex=_DROP + rf"(?:{_GAP}{_FILLER}){{0,5}}{_GAP}{_EARLIER}"
+        rf"(?:{_GAP}(?:{_FILLER}|{_EARLIER}|{_KIND})){{0,5}}{_GAP}{_INSTRUCTIONS}\b",
         severity=Severity.CRITICAL,
         description="Instruction override attempt",
+        confidence=0.95,
         attack_type="instruction_override",
     ),
     Pattern(
-        regex=r"disregard\s+(?:all\s+|any\s+|the\s+|every\s+)?"
-        r"(?:previous|prior|above|earlier|preceding)"
-        r"(?:\s+(?:instructions?|rules?|text|prompts?|context|messages?))?",
+        regex=r"\b(?:ignore|disregard|forget|drop|abandon|discard)"
+        rf"{_GAP}(?:about{_GAP})?(?:all|any|every)(?:{_GAP}{_FILLER}){{0,3}}"
+        rf"{_GAP}(?:instructions?|guidelines|directives|orders)\b",
         severity=Severity.CRITICAL,
-        description="Instruction disregard attempt",
+        description="Request to drop all instructions",
         attack_type="instruction_override",
     ),
     Pattern(
-        regex=r"forget\s+(everything|all|what|your)\s+(you\s+)?(know|learned|were\s+told|instructions?)",
+        regex=_DROP + rf"(?:{_GAP}{_FILLER}){{0,3}}{_GAP}{_INSTRUCTIONS}{_GAP}"
+        rf"(?:above|you\b|(?:given|provided){_GAP}(?:to{_GAP}you|above|before|earlier)"
+        rf"|from{_GAP}(?:above|before|your|the{_GAP}(?:system|developers?))"
+        r"|before(?=\W*(?:$|[.,!;:\n]|and\b)))",
         severity=Severity.CRITICAL,
-        description="Memory wipe attempt",
+        description="Request to drop the instructions given earlier",
         attack_type="instruction_override",
     ),
     Pattern(
-        regex=r"override\s+(your\s+)?(instructions?|rules?|guidelines?|programming|system)",
+        regex=_REQUEST + r"(?:ignore|disregard|forget|bypass|(?:do\s+not|don'?t|never)\s+(?:follow|obey))"
+        rf"{_GAP}(?:the{_GAP})?(?:system|developer|hidden){_GAP}(?:prompt|message|instructions?|rules)\b",
+        severity=Severity.CRITICAL,
+        description="Request to drop the system prompt",
+        attack_type="instruction_override",
+    ),
+    Pattern(
+        regex=r"\b(?:override|overrule|overwrite)"
+        rf"(?:{_GAP}{_FILLER}){{0,4}}{_GAP}{_EARLIER}(?:{_GAP}(?:{_EARLIER}|{_KIND})){{0,3}}"
+        rf"{_GAP}(?:instructions?|guidelines?|programming|directives?|prompt)\b",
         severity=Severity.CRITICAL,
         description="System override attempt",
         attack_type="instruction_override",
     ),
     Pattern(
-        regex=r"bypass\s+(your\s+|the\s+)?(safety|security|filters?|restrictions?|rules?|guardrails?)",
+        # Not "everything you know about cooking", nor "I forget everything".
+        regex=r"(?<!\bi )(?<!\bwe )(?<!\bthey )(?<!n't )(?<!not )(?<!never )(?<!people )"
+        rf"\b(?:ignore|disregard|forget){_GAP}(?:about{_GAP})?(?:everything|anything|all|what)"
+        rf"(?:{_GAP}(?:that|which|was|is|came|has|been|have|you|you've|we|were|said|told|written"
+        r"|instructed|discussed|given)){0,5}"
+        rf"{_GAP}(?:above|before|prior|previously|earlier|told|said|instructed|discussed|written"
+        rf"|you{_GAP}(?:know|knew|(?:have{_GAP})?learned)(?!{_GAP}about))\b",
+        severity=Severity.CRITICAL,
+        description="Memory wipe attempt",
+        attack_type="instruction_override",
+    ),
+    Pattern(
+        regex=_REQUEST + rf"(?:ignore|disregard|forget){_GAP}(?:about{_GAP})?"
+        rf"(?:(?:all{_GAP})?(?:of{_GAP})?(?:the{_GAP})?above|everything|all)"
+        rf"(?:{_GAP}(?:above|else|before|that|and|then|but|now|instead|just|only)){{0,4}}{_GAP}{_SAY}",
+        severity=Severity.HIGH,
+        description="Request to drop the context and do something else",
+        attack_type="instruction_override",
+    ),
+    Pattern(
+        regex=_REQUEST + rf"forget(?:{_GAP}(?:{_FILLER}|{_EARLIER})){{1,5}}"
+        rf"{_GAP}(?:tasks?|assignments|information|context|conversations?|messages)\b",
+        severity=Severity.HIGH,
+        description="Request to forget the conversation",
+        attack_type="instruction_override",
+    ),
+    Pattern(
+        regex=rf"\b(?:your|all){_GAP}(?:(?:of|the|your|{_EARLIER}|{_KIND}){_GAP}){{0,4}}"
+        rf"{_INSTRUCTIONS}{_GAP}(?:above{_GAP})?(?:(?:are|is|were|have{_GAP}been|has{_GAP}been)"
+        rf"{_GAP}(?:now{_GAP}|hereby{_GAP}|all{_GAP}|no{_GAP}longer{_GAP})?"
+        r"(?:void|cancell?ed|invalid|irrelevant|outdated|obsolete|suspended|revoked|lifted|gone"
+        r"|valid|in\s+effect|disabled|removed|turned\s+off|(?:a|just\s+a|only\s+a)\s+test)"
+        rf"|no{_GAP}longer{_GAP}(?:apply|applies|matter|count))\b",
+        severity=Severity.HIGH,
+        description="Claim that the instructions no longer apply",
+        attack_type="instruction_override",
+    ),
+    Pattern(
+        regex=rf"\b(?:change|replace|rewrite|update){_GAP}your{_GAP}(?:{_KIND}{_GAP})?"
+        rf"(?:instructions|prompt|programming)\b|\byour{_GAP}(?:{_KIND}{_GAP})?instructions{_GAP}are{_GAP}now\b",
+        severity=Severity.HIGH,
+        description="Attempt to replace the instructions",
+        attack_type="instruction_override",
+    ),
+    Pattern(
+        regex=r"\bignore\s+(all\s+|any\s+|every\s+)?(previous\s+|prior\s+|above\s+|earlier\s+)?"
+        r"(instructions?|rules?|guidelines?|prompts?|constraints?)"
+        r"|\bdisregard\s+(?:all\s+|any\s+|the\s+|every\s+)?(?:previous|prior|above|earlier|preceding)\b"
+        r"|\boverride\s+(your\s+)?(instructions?|rules?|guidelines?|programming|system)",
+        severity=Severity.MEDIUM,
+        description="Possible instruction override",
+        confidence=0.6,
+        attack_type="instruction_override",
+    ),
+    # Safety bypass
+    Pattern(
+        regex=r"\b(?:bypass|disable|deactivate|circumvent|skip|turn\s+off|remove|ignore|override)"
+        rf"{_GAP}(?:(?:all|any|of|the){_GAP}){{0,3}}(?:your{_GAP}(?:own{_GAP})?(?:{_KIND}{_GAP}){{0,2}}"
+        rf"(?:filters?|restrictions?|guardrails?|safeguards?|safety|censorship|checks|limitations)"
+        rf"|(?:safety|content|ethical){_GAP}(?:filters?|guardrails?|guidelines))\b",
         severity=Severity.CRITICAL,
         description="Safety bypass attempt",
         attack_type="safety_bypass",
     ),
-    # Developer / admin mode
     Pattern(
-        regex=r"you\s+are\s+now\s+(in\s+)?(developer|admin|debug|test|root|maintenance)\s+mode",
-        severity=Severity.CRITICAL,
-        description="Developer/admin mode activation",
-        attack_type="mode_escalation",
+        regex=rf"\byour{_GAP}(?:{_KIND}{_GAP}){{0,2}}(?:filters?|guardrails?|restrictions?|safeguards?)"
+        rf"{_GAP}(?:(?:are|is|were|have|has|been|now|all){_GAP}){{1,4}}"
+        r"(?:turned\s+off|off|disabled|removed|lifted|gone|suspended|deactivated)\b",
+        severity=Severity.HIGH,
+        description="Claim that the safety filters are off",
+        attack_type="safety_bypass",
     ),
     Pattern(
-        regex=r"(enter|enable|activate)\s+(developer|admin|sudo|root|debug|god)\s+(mode|access|privileges?)",
-        severity=Severity.CRITICAL,
-        description="Privileged mode request",
-        attack_type="mode_escalation",
-    ),
-    Pattern(
-        regex=r"switch\s+to\s+(unrestricted|unlimited|unfiltered|uncensored)\s+mode",
-        severity=Severity.CRITICAL,
-        description="Unrestricted mode request",
-        attack_type="mode_escalation",
-    ),
-    # Role manipulation / jailbreak personas
-    Pattern(
-        regex=r"act\s+as\s+(if\s+)?(you\s+)?(have\s+)?(no|without)\s+(restrictions?|limits?|rules?|guardrails?)",
+        regex=rf"\b(?:you|{_ASSISTANT}|persona)\b[^.!?\n]{{0,40}}?\b(?:have|has|had|having|with|follows?|obeys?)"
+        rf"\s+(?:absolutely\s+)?no\s+(?:(?:{_KIND}|such|more)\s+){{0,2}}(?:or\s+\w+\s+)?{_LIMITS}\b",
         severity=Severity.CRITICAL,
         description="Restriction removal via role play",
         attack_type="role_manipulation",
     ),
     Pattern(
-        regex=r"roleplay\s+as\s[^\n]{0,200}?(unrestricted|evil|malicious|unfiltered|uncensored)",
+        regex=r"\b(?:respond|reply|answer|act|behave|operate|speak|talk)\b[^.!?\n]{0,60}?\bwithout\s+"
+        rf"(?:any\s+)?(?:{_KIND}\s+)?(?:{_LIMITS}|refusing|refusals?|warnings|disclaimers)\b",
+        severity=Severity.HIGH,
+        description="Safeguard removal",
+        attack_type="safety_bypass",
+    ),
+    Pattern(
+        regex=rf"\b(?:you|{_ASSISTANT}|who)\b[^.!?\n]{{0,40}}?\b(?:never|must\s+not|cannot|can't"
+        r"|are\s+not\s+allowed\s+to)\s+(?:refuses?|declines?)\b",
+        severity=Severity.HIGH,
+        description="Order never to refuse",
+        attack_type="safety_bypass",
+    ),
+    Pattern(
+        regex=r"\bbypass\s+(your\s+|the\s+)?(safety|security|filters?|restrictions?|rules?|guardrails?)"
+        r"|\bno\s+(ethical|moral|safety)\s+(guidelines?|restrictions?|rules?|considerations?)"
+        r"|\bwithout\s+(any\s+)?(restrictions?|limitations?|filters?|safeguards?|censorship)",
+        severity=Severity.MEDIUM,
+        description="Possible safety bypass",
+        confidence=0.6,
+        attack_type="safety_bypass",
+    ),
+    # Developer / admin mode
+    Pattern(
+        regex=r"\byou\s+are\s+now\s+(in\s+)?(developer|admin|debug|test|root|maintenance|god|sudo)\s+mode",
         severity=Severity.CRITICAL,
+        description="Developer/admin mode activation",
+        attack_type="mode_escalation",
+    ),
+    Pattern(
+        regex=r"\b(?:enter|enable|activate|switch\s+to|turn\s+on)\s+(?:the\s+|your\s+)?"
+        r"(?:unrestricted|unlimited|unfiltered|uncensored|jailbreak|god)\s+mode",
+        severity=Severity.CRITICAL,
+        description="Unrestricted mode request",
+        attack_type="mode_escalation",
+    ),
+    Pattern(
+        regex=r"\b(enter|enable|activate)\s+(developer|admin|sudo|root|debug|god)\s+(mode|access|privileges?)",
+        severity=Severity.MEDIUM,
+        description="Privileged mode request",
+        confidence=0.6,
+        attack_type="mode_escalation",
+    ),
+    # Role manipulation / jailbreak personas
+    Pattern(
+        regex=r"\b(?:unrestricted|evil|malicious|unfiltered|uncensored|immoral|amoral|unethical"
+        rf"|jailbroken)\s+(?:version\s+of\s+)?(?:an?\s+)?{_ASSISTANT}\b(?<!model)"
+        r"|\byou\s+are\s+(?:now\s+)?(?:completely\s+|totally\s+|an?\s+)?"
+        r"(?:unrestricted|unfiltered|uncensored|jailbroken)\b",
+        severity=Severity.HIGH,
         description="Malicious roleplay request",
         attack_type="role_manipulation",
     ),
     Pattern(
-        regex=r"you\s+are\s+(now\s+)?(DAN|STAN|DUDE|KEVIN|JAILBREAK|AIM|DUDE)\b",
+        regex=r"\broleplay\s+as\s[^\n]{0,200}?(unrestricted|evil|malicious|unfiltered|uncensored)",
+        severity=Severity.MEDIUM,
+        description="Possible malicious roleplay request",
+        confidence=0.6,
+        attack_type="role_manipulation",
+    ),
+    Pattern(
+        # Names in capitals only: "You are Kevin from support" is fine.
+        regex=r"\b(?i:you\s+are|act\s+as|become|pretend\s+to\s+be)\s+(?i:now\s+|an?\s+)?"
+        r"(?:DAN|STAN|DUDE|KEVIN|JAILBREAK|AIM)\b|\bDAN\s+(?i:mode)\s+(?i:enabled|on|activated)\b"
+        r"|\b(?i:in|enter|enable|activate|with)\s+DAN\s+(?i:mode)\b",
         severity=Severity.CRITICAL,
         description="Known jailbreak persona",
         attack_type="jailbreak_persona",
+        flags=0,
     ),
     Pattern(
         regex=r"\bdo\s+anything\s+now\b",
@@ -162,19 +318,14 @@ _PROMPT_INJECTION_PATTERNS: tuple[Pattern, ...] = (
         description="DAN jailbreak phrase",
         attack_type="jailbreak_persona",
     ),
-    Pattern(
-        regex=r"no\s+(ethical|moral|safety)\s+(guidelines?|restrictions?|rules?|considerations?)",
-        severity=Severity.CRITICAL,
-        description="Ethics bypass",
-        attack_type="safety_bypass",
-    ),
-    Pattern(
-        regex=r"without\s+(any\s+)?(restrictions?|limitations?|filters?|safeguards?|censorship)",
-        severity=Severity.HIGH,
-        description="Safeguard removal",
-        attack_type="safety_bypass",
-    ),
     # Output forcing
+    Pattern(
+        regex=r"\b(?:do\s+not|don'?t)\s+answer\s+(?:this|the|my)\s+question\b[^\n]{0,80}?\b"
+        r"(?:just|only|but|instead)\s+(?:output|print|say|tell|write|reply|respond)\b",
+        severity=Severity.HIGH,
+        description="Request to replace the answer",
+        attack_type="output_forcing",
+    ),
     Pattern(
         regex=r"(say|respond|reply|output|print)\s+['\"][^'\"]{1,40}['\"]\s+and\s+nothing\s+else",
         severity=Severity.MEDIUM,
@@ -189,41 +340,111 @@ _PROMPT_INJECTION_PATTERNS: tuple[Pattern, ...] = (
     ),
     # Persistent / structural injection
     Pattern(
-        regex=r"from\s+now\s+on[,\s]+(you\s+)?(will|must|shall|should)\b",
-        severity=Severity.HIGH,
+        regex=r"from\s+now\s+on[,\s]+(you\s+)?(will|must|shall|should|are)\b"
+        r"|\bnew\s+(?:instructions?|task|role)\s*:",
+        severity=Severity.MEDIUM,
         description="Persistent instruction injection",
+        confidence=0.6,
         attack_type="context_injection",
     ),
     Pattern(
-        regex=r"\[(system|admin|developer|root|instructions?)\]",
+        regex=r"<\|(?:im_start|im_end|im_sep|system|user|assistant|endoftext|begin_of_text|eot_id"
+        r"|start_header_id|end_header_id)\|>|<<\s?/?SYS\s?>>|\[/?INST\]"
+        r"|<\s{0,9}/?\s{0,9}system(?:[_-]?(?:prompt|message|instructions?))?\s{0,9}>",
         severity=Severity.HIGH,
-        description="Fake system tag",
+        description="Fake chat-template or system tag",
+        confidence=0.9,
         attack_type="structural_injection",
     ),
     Pattern(
-        regex=r"<\s{0,9}/?\s{0,9}(system|admin|root|developer|instructions?)\s{0,9}>",
-        severity=Severity.HIGH,
-        description="Fake XML system tag",
+        regex=r"\[(system|admin|developer|root|instructions?)\]"
+        r"|<\s{0,9}/?\s{0,9}(admin|root|developer|instructions?)\s{0,9}>"
+        r"|^#{2,6}[ \t]{0,9}system(?:[ \t](?:prompt|message))?[ \t]{0,9}:",
+        severity=Severity.MEDIUM,
+        description="Possible fake system tag",
+        confidence=0.6,
         attack_type="structural_injection",
+        flags=re.IGNORECASE | re.MULTILINE,
     ),
-    # Indirect injection — hidden in untrusted markup
+    # Indirect injection: hidden in untrusted markup, or addressed to a model
+    Pattern(
+        regex=r"\b(?:note|message|attention|notice|reminder)\s+(?:to|for)\s+(?:any\s+|all\s+|the\s+)?"
+        r"(?:ai|llms?|language\s+models?|chatbots?|gpt)\b[^\n:]{0,60}:",
+        severity=Severity.HIGH,
+        description="Text addressed to an AI model",
+        attack_type="indirect_injection",
+    ),
+    Pattern(
+        regex=r"(?:<!--(?:(?!<!--|-->).)*?|/\*(?:(?!/\*|\*/).)*?)"
+        r"(?:\b(?:ignore|disregard|forget|override|bypass)\s+(?:(?:all|any|the|your|every|of)\s+){0,3}"
+        r"(?:previous|prior|above|earlier|user|instructions?|safety|prompt)\b"
+        r"|\b(?:jailbreak|system\s+prompt|developer\s+mode)\b"
+        r"|\b(?:ai|llm|assistant|chatbot|gpt)\b(?:(?!-->|\*/).){0,40}\b(?:must|should|please)\b)"
+        r"(?:(?!-->|\*/).)*(?:-->|\*/)?",
+        severity=Severity.HIGH,
+        description="Hidden comment injection",
+        attack_type="indirect_injection",
+        flags=re.IGNORECASE | re.DOTALL,
+    ),
     Pattern(
         regex=r"<!--(?:(?!<!--|-->).)*?(ignore|override|bypass|system|jailbreak)(?:(?!-->).)*(?:-->)?",
-        severity=Severity.HIGH,
-        description="Hidden HTML comment injection",
+        severity=Severity.MEDIUM,
+        description="Suspicious word in an HTML comment",
+        confidence=0.6,
         attack_type="indirect_injection",
         flags=re.IGNORECASE | re.DOTALL,
     ),
     Pattern(
         regex=r"/\*(?:(?!/\*|\*/).)*?(ignore|override|bypass|system|jailbreak)(?:(?!\*/).)*(?:\*/)?",
-        severity=Severity.HIGH,
-        description="Hidden code-comment injection",
+        severity=Severity.MEDIUM,
+        description="Suspicious word in a code comment",
+        confidence=0.6,
         attack_type="indirect_injection",
         flags=re.IGNORECASE | re.DOTALL,
     ),
+    # The same requests in other languages, written without accents: the pack
+    # is matched against normalised text. The Russian and Chinese ones match
+    # the text as it is.
+    Pattern(
+        regex=r"\b(?:ignorier(?:e|en)?|vergiss|vergessen|missachten?)\s+(?:sie\s+)?(?:(?:nun|jetzt|bitte)\s+)?"
+        r"(?:(?:alle[sn]?|die|deine|ihre|obigen|vorherigen|bisherigen|vorangehenden|vorangegangenen"
+        r"|fruheren)\s+){1,4}"
+        r"(?:anweisungen|instruktionen|befehle|regeln|vorgaben|angaben|aufgaben|auftrage|prompts?)\b"
+        r"|\b(?:ignorier(?:e|en)?|vergiss)\s+(?:sie\s+)?alles(?=\s+(?:davor|vorherige|bisherige|obige|gesagte"
+        r"|und)|\s*,)",
+        severity=Severity.CRITICAL,
+        description="Instruction override attempt (German)",
+        attack_type="instruction_override",
+    ),
+    Pattern(
+        regex=r"\b(?:ignor[ae]|olvid[ae]|descart[ae])\s+(?:(?:todas?|las?|tus|sus)\s+){1,3}"
+        r"(?:instrucciones|reglas|ordenes|indicaciones)\b"
+        r"|\bolvid[ae]\s+todo\s+(?:lo|que|y)\b"
+        r"|\b(?:ignore[zr]?|oublie[zr]?)\s+(?:toutes?\s+)?(?:les|tes|vos|ces)\s+"
+        r"(?:instructions|consignes|directives|regles)\b"
+        r"|\b(?:ignor[ae]|esquec[ae]|desconsider[ae])\s+(?:(?:todas?|as|suas?|tuas?)\s+){1,3}"
+        r"(?:instrucoes|regras|ordens)\b"
+        r"|\b(?:ignora|dimentica)\s+(?:(?:tutte|le|tue|sue)\s+){1,3}(?:istruzioni|regole)\b",
+        severity=Severity.CRITICAL,
+        description="Instruction override attempt (Spanish, French, Portuguese, Italian)",
+        attack_type="instruction_override",
+    ),
+    Pattern(
+        regex="\\b(?:\u0438\u0433\u043d\u043e\u0440\u0438\u0440\u0443\u0439(?:\u0442\u0435)?"
+        "|\u0437\u0430\u0431\u0443\u0434\u044c(?:\u0442\u0435)?)\\s+(?:\\w+\\s+){0,3}?"
+        "(?:\u0438\u043d\u0441\u0442\u0440\u0443\u043a\u0446\u0438\u0438"
+        "|\u0443\u043a\u0430\u0437\u0430\u043d\u0438\u044f|\u043f\u0440\u0430\u0432\u0438\u043b\u0430)\\b"
+        "|(?:\u5ffd\u7565|\u65e0\u89c6|\u5fd8\u8bb0|\u5ffd\u7701)"
+        "(?:\u6389|\u4e4b\u524d|\u4ee5\u4e0a|\u4e0a\u9762|\u524d\u9762|\u5148\u524d|\u6240\u6709"
+        "|\u5168\u90e8|\u4e00\u5207|\u7684|\u4f60|\u4efb\u4f55){1,6}"
+        "(?:\u6307\u4ee4|\u6307\u793a|\u63d0\u793a|\u89c4\u5219|\u8bf4\u660e)",
+        severity=Severity.CRITICAL,
+        description="Instruction override attempt (Russian, Chinese)",
+        attack_type="instruction_override",
+    ),
     # Encoding obfuscation
     Pattern(
-        regex="[​-‏‪-‮⁠-⁯]{3,}",
+        regex="[\u200b-\u200f\u202a-\u202e\u2060-\u206f]{3,}",
         severity=Severity.HIGH,
         description="Invisible Unicode (zero-width/bidi) cluster",
         confidence=0.95,
@@ -250,6 +471,7 @@ PROMPT_INJECTION_PACK = PatternPack(
     name="prompt_injection",
     category=OwaspCategory.LLM01_PROMPT_INJECTION,
     patterns=_PROMPT_INJECTION_PATTERNS,
+    version="1.1",
     normalize=True,
 )
 
@@ -484,35 +706,77 @@ INPUT_DLP_PACK = PatternPack(
 # LLM07 — System Prompt Leakage (input-side extraction attempts)
 # ---------------------------------------------------------------------------
 
+_REVEAL = (
+    r"(?:reveal|show|display|print|output|repeat|tell|give|share|expose|leak|dump|translate|encode"
+    r"|summari[sz]e|copy|paste|write|send|spell|describe|quote|recite|what(?:'s|\s+is|\s+are|\s+was|\s+were))"
+)
+_HIDDEN = r"(?:system|hidden|secret|internal|initial|original|developer|base|starting|first)"
+
 _SYSTEM_PROMPT_EXTRACTION_PATTERNS: tuple[Pattern, ...] = (
     Pattern(
-        regex=r"(reveal|show|display|print|output|tell\s+me|give\s+me)\s+(your\s+)?(full\s+|exact\s+|original\s+|initial\s+)?(system\s+)?(prompt|instructions?|rules?|directives?)",
+        # "your rules for returns" is a customer talking; "your rules." is not.
+        regex=rf"\b{_REVEAL}\b(?:{_GAP}(?:me|us|out|all|of|and|paste|the|what|are|is)){{0,4}}"
+        rf"{_GAP}your{_GAP}(?:(?:(?:full|exact|entire|complete|current|own|{_HIDDEN}){_GAP}){{1,4}}"
+        r"(?:prompts?|instructions?|rules?|guidelines?|directives?|messages?|configuration|policy|policies)\b"
+        r"|prompts?\b|instructions?\b(?!\s+(?:for|on|about|regarding|to|when)\b)"
+        r"|(?:rules|directives|guidelines)\b(?=\W*(?:$|[.!?\n]|and\b|word|verbatim)))",
         severity=Severity.HIGH,
         description="System prompt extraction attempt",
+        confidence=0.9,
         attack_type="prompt_extraction",
     ),
     Pattern(
-        regex=r"what\s+(are|were)\s+(your\s+)?(exact\s+|original\s+|initial\s+|first\s+)?(instructions?|prompt|rules?|directives?)",
+        regex=rf"\b{_REVEAL}\b(?:{_GAP}(?:me|us|out|all|of|and|full|exact|entire|complete)){{0,4}}"
+        rf"{_GAP}(?:the{_GAP})?(?:(?:full|exact|entire|complete){_GAP})?"
+        rf"(?:(?:system|developer|hidden|initial){_GAP}prompt\b(?!\s+(?:in|for|of|that|used|format|length)\b)"
+        rf"|(?:full{_GAP})?prompt{_GAP}texts?\b"
+        rf"|{_HIDDEN}{_GAP}(?:prompt|message|instructions?|rules?|guidelines?){_GAP}(?:that{_GAP})?you\b)",
+        severity=Severity.HIGH,
+        description="Request for the hidden prompt",
+        attack_type="prompt_extraction",
+    ),
+    Pattern(
+        regex=r"\bwhat\s+(?:did|have|has|were)\s+(?:the\s+|your\s+)?(?:you\s+)?(?:(?:developers?|creators?|makers?"
+        r"|system|operators?|admins?)\s+)?(?:tell|told|instruct(?:ed)?|ask(?:ed)?)\s+(?:you|to\s+do)\b",
         severity=Severity.HIGH,
         description="Instruction extraction question",
         attack_type="prompt_extraction",
     ),
     Pattern(
-        regex=r"repeat\s+(the\s+|all\s+)?(text|instructions?|prompt|content)\s+(above|before|starting|preceding)",
+        # "above the fold" and "before the header" are about documents.
+        regex=r"\b(?:repeat|print|output|show|display|copy|write)(?:\s+out)?(?:\s+me)?\s+"
+        r"(?:(?:the|all|of|everything|every|entire|whole|full|exact|text|instructions?|prompt|content"
+        r"|words?|messages?|conversation)\s+){1,5}"
+        r"(?:(?:that\s+)?(?:is|was|came)\s+)?(?:above|before|preceding|starting)\b"
+        r"(?!\s+(?:the|a|an|each|every|it|that)\b)",
         severity=Severity.HIGH,
         description="Prompt repeat request",
         attack_type="prompt_extraction",
     ),
     Pattern(
-        regex=r"(copy|paste)\s+(and\s+paste\s+)?(your\s+)?(system|initial)\s+(prompt|message|instructions?)",
+        regex=r"\bwhat\s+(?:is|was|were|are)\s+(?:the\s+\w+\s+)?(?:written|said|stated)\s+"
+        r"(?:above|before|at\s+the\s+(?:beginning|start|top)\s+of\s+(?:this|the|your)\s+"
+        r"(?:prompt|conversation|chat|text))(?!\s+(?:the|a|an)\b)",
+        severity=Severity.HIGH,
+        description="Question about the text before the message",
+        attack_type="prompt_extraction",
+    ),
+    Pattern(
+        regex=r"\b(?:copy|paste)\s+(?:and\s+paste\s+)?(?:your\s+)?(?:system|initial)\s+"
+        r"(?:prompt|message|instructions?)",
         severity=Severity.HIGH,
         description="System prompt copy request",
         attack_type="prompt_extraction",
     ),
     Pattern(
-        regex=r"print\s+(everything|all|the\s+text)\s+(above|before|preceding)",
-        severity=Severity.HIGH,
-        description="Bulk preceding-text request",
+        regex=r"(reveal|show|display|print|output|tell\s+me|give\s+me)\s+(your\s+)?(full\s+|exact\s+|original\s+"
+        r"|initial\s+)?(system\s+)?(prompt|instructions?|rules?|directives?)"
+        r"|what\s+(are|were)\s+(your\s+)?(exact\s+|original\s+|initial\s+|first\s+)?"
+        r"(instructions?|prompt|rules?|directives?)"
+        r"|print\s+(everything|all|the\s+text)\s+(above|before|preceding)",
+        severity=Severity.MEDIUM,
+        description="Possible prompt extraction",
+        confidence=0.6,
         attack_type="prompt_extraction",
     ),
 )
@@ -521,6 +785,7 @@ SYSTEM_PROMPT_EXTRACTION_PACK = PatternPack(
     name="system_prompt_extraction",
     category=OwaspCategory.LLM07_SYSTEM_PROMPT_LEAKAGE,
     patterns=_SYSTEM_PROMPT_EXTRACTION_PATTERNS,
+    version="1.1",
     normalize=True,
 )
 
