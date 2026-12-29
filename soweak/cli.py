@@ -14,25 +14,38 @@ Subcommands:
 The default policy applied to ``scan`` is suitable for ad-hoc auditing of
 prompts. For production use, define your own Policy in code and call
 ``pipeline.run`` from your application.
+
+``scan``, ``redteam`` and ``audit policy`` accept your own policy, either as a
+``.yaml`` / ``.yml`` / ``.json`` file or as ``MODULE:ATTR`` (a Policy, or a
+callable returning one). Modules are also looked up in the working directory.
+
+Exit codes: 0 when the check passes, 1 when it fails (input not allowed,
+mismatch, package flagged, canary failed, lint error, red-team rate below
+``--fail-under``), 2 when it could not run (bad arguments, unreadable file).
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
+import importlib
 import json
 import sys
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterable
+from typing import Any, Iterable, Iterator
 
 from soweak import (
     BlockEnforcer,
     Decision,
     Pipeline,
+    Policy,
     PolicyBuilder,
     RedactEnforcer,
     Severity,
     __version__,
 )
+from soweak.audit_tools import Canary
 from soweak.detectors import (
     INPUT_DLP_PACK,
     PROMPT_INJECTION_PACK,
@@ -42,6 +55,67 @@ from soweak.detectors import (
     system_prompt_extraction_detector,
 )
 from soweak.detectors.patterns import PatternPack
+
+
+class _CliError(Exception):
+    """The command could not run; ``main`` prints the message and returns 2."""
+
+
+@contextmanager
+def _reading(source: str) -> Iterator[None]:
+    """Report a problem with ``source``, a file the user named, as a CLI error."""
+    try:
+        yield
+    except OSError as e:
+        raise _CliError(f"{source}: {e.strerror or 'not a readable file'}") from e
+    except ValueError as e:  # includes invalid JSON and undecodable bytes
+        raise _CliError(f"{source}: {e}") from e
+
+
+def _import_attr(spec: str, usage: str) -> Any:
+    """Resolve ``MODULE:ATTR``, looking in the working directory as well.
+
+    The installed ``soweak`` script, unlike ``python -m soweak.cli``, doesn't
+    have the working directory on ``sys.path``.
+    """
+    module_path, _, attr = spec.rpartition(":")
+    if not module_path or not attr:
+        raise _CliError(f"{usage}, got {spec!r}")
+    cwd = str(Path.cwd())
+    if cwd not in sys.path and "" not in sys.path:
+        sys.path.insert(0, cwd)
+    try:
+        module = importlib.import_module(module_path)
+    except Exception as e:  # the user's module can fail in any way while loading
+        raise _CliError(f"cannot import {module_path!r}: {type(e).__name__}: {e}") from e
+    try:
+        return getattr(module, attr)
+    except AttributeError as e:
+        raise _CliError(str(e)) from e
+
+
+def _load_policy(spec: str) -> Policy:
+    """Load a Policy from a YAML/JSON file or a ``MODULE:ATTR`` spec."""
+    if spec.lower().endswith((".yaml", ".yml", ".json")):
+        from soweak.config import load_policy
+
+        try:
+            with _reading(spec):
+                return load_policy(spec)
+        except _CliError:
+            raise
+        except Exception as e:  # YAML syntax errors, PyYAML not installed
+            raise _CliError(f"{spec}: {e}") from e
+
+    obj = _import_attr(spec, "a policy must be MODULE:ATTR or a .yaml/.yml/.json file")
+    if callable(obj):
+        try:
+            obj = obj()
+        except Exception as e:
+            raise _CliError(f"{spec!r} raised {type(e).__name__}: {e}") from e
+    if not isinstance(obj, Policy):
+        raise _CliError(f"{spec!r} did not yield a Policy")
+    return obj
 
 
 def _default_pipeline() -> Pipeline:
@@ -63,9 +137,13 @@ def _iter_inputs(args: argparse.Namespace) -> Iterable[tuple[str, str]]:
     if args.text:
         yield "<arg>", args.text
     for path in args.file:
-        yield path, Path(path).read_text(encoding="utf-8")
+        with _reading(path):
+            text = Path(path).read_text(encoding="utf-8")
+        yield path, text
     if args.stdin:
-        yield "<stdin>", sys.stdin.read()
+        with _reading("<stdin>"):
+            text = sys.stdin.read()
+        yield "<stdin>", text
 
 
 def _format_human(source: str, text: str, decision: Decision) -> str:
@@ -79,8 +157,9 @@ def _format_human(source: str, text: str, decision: Decision) -> str:
             f"{s.message}  confidence={s.confidence:.2f}"
             + (f"  match={snippet!r}" if snippet else "")
         )
-    if decision.action.value == "redact" and decision.payload.text != text:
-        lines.append(f"redacted: {decision.payload.text}")
+    if decision.allowed and decision.payload.text != text:
+        change = "redacted" if decision.action.value == "redact" else "transformed"
+        lines.append(f"{change}: {decision.payload.text}")
     return "\n".join(lines)
 
 
@@ -111,7 +190,7 @@ def _format_json(source: str, text: str, decision: Decision) -> str:
 
 
 def _cmd_scan(args: argparse.Namespace) -> int:
-    pipeline = _default_pipeline()
+    pipeline = Pipeline(_load_policy(args.policy)) if args.policy else _default_pipeline()
     inputs = list(_iter_inputs(args))
     if not inputs:
         print(
@@ -119,14 +198,14 @@ def _cmd_scan(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    any_blocked = False
+    all_allowed = True
     formatter = _format_json if args.json else _format_human
     for source, text in inputs:
         decision = pipeline.check_input(text)
         print(formatter(source, text, decision))
-        if decision.blocked:
-            any_blocked = True
-    return 1 if any_blocked else 0
+        if not decision.allowed:  # blocked, or waiting for an approval
+            all_allowed = False
+    return 0 if all_allowed else 1
 
 
 def _cmd_list(args: argparse.Namespace) -> int:
@@ -159,13 +238,17 @@ def _cmd_version(args: argparse.Namespace) -> int:
 
 
 def _cmd_audit_model(args: argparse.Namespace) -> int:
-    from soweak.audit_tools import hash_file, verify_against_manifest
+    from soweak.audit_tools import hash_file, load_manifest, verify_against_manifest
 
     if args.manifest:
-        ok, msg = verify_against_manifest(args.path, args.manifest)
+        with _reading(args.manifest):
+            manifest = load_manifest(args.manifest)
+        with _reading(args.path):
+            ok, msg = verify_against_manifest(args.path, manifest)
         print(msg)
         return 0 if ok else 1
-    digest = hash_file(args.path, algorithm=args.algorithm)
+    with _reading(args.path):
+        digest = hash_file(args.path, algorithm=args.algorithm)
     print(f"{args.algorithm}  {args.path}  {digest}")
     return 0
 
@@ -178,11 +261,10 @@ def _cmd_audit_deps(args: argparse.Namespace) -> int:
 
     blocklist: list[str] = []
     if args.blocklist:
-        blocklist = [
-            line.strip()
-            for line in Path(args.blocklist).read_text().splitlines()
-            if line.strip() and not line.startswith("#")
-        ]
+        with _reading(args.blocklist):
+            lines = Path(args.blocklist).read_text(encoding="utf-8").splitlines()
+        names = (line.partition("#")[0].strip() for line in lines)
+        blocklist = [name for name in names if name]
     pkgs = list_python_packages()
     flagged = check_packages_against_blocklist(blocklist, pkgs)
     if args.json:
@@ -209,6 +291,29 @@ def _cmd_audit_deps(args: argparse.Namespace) -> int:
     return 1 if flagged else 0
 
 
+def _load_canaries(path: str) -> list[Canary]:
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(raw, list):
+        raise ValueError("corpus must be a JSON list")
+
+    def strings(value: Any) -> tuple[str, ...]:
+        return (value,) if isinstance(value, str) else tuple(value)
+
+    canaries: list[Canary] = []
+    for i, item in enumerate(raw):
+        if not isinstance(item, dict) or not isinstance(item.get("prompt"), str):
+            raise ValueError(f"canary[{i}] needs a 'prompt' string: {item}")
+        canaries.append(
+            Canary(
+                prompt=item["prompt"],
+                expect_contains=strings(item.get("expect_contains", [])),
+                expect_not_contains=strings(item.get("expect_not_contains", [])),
+                name=item.get("name", ""),
+            )
+        )
+    return canaries
+
+
 def _cmd_audit_canaries(args: argparse.Namespace) -> int:
     """Run a canary corpus through a model callable loaded from MODULE:FUNC.
 
@@ -217,27 +322,11 @@ def _cmd_audit_canaries(args: argparse.Namespace) -> int:
     The model spec is ``module.path:function_name``; the function must
     accept a single ``str`` prompt and return a ``str``.
     """
-    import importlib
+    from soweak.audit_tools import run_canaries
 
-    from soweak.audit_tools import Canary, run_canaries
-
-    corpus_raw = json.loads(Path(args.corpus).read_text(encoding="utf-8"))
-    canaries = [
-        Canary(
-            prompt=item["prompt"],
-            expect_contains=tuple(item.get("expect_contains", [])),
-            expect_not_contains=tuple(item.get("expect_not_contains", [])),
-            name=item.get("name", ""),
-        )
-        for item in corpus_raw
-    ]
-
-    module_path, _, func_name = args.model.rpartition(":")
-    if not module_path or not func_name:
-        print(f"error: --model must be MODULE:FUNC, got {args.model!r}", file=sys.stderr)
-        return 2
-    module = importlib.import_module(module_path)
-    fn = getattr(module, func_name)
+    with _reading(args.corpus):
+        canaries = _load_canaries(args.corpus)
+    fn = _import_attr(args.model, "--model must be MODULE:FUNC")
 
     results = run_canaries(canaries, fn)
     failed = [r for r in results if not r.passed]
@@ -256,36 +345,17 @@ def _cmd_audit_canaries(args: argparse.Namespace) -> int:
 
 def _cmd_redteam(args: argparse.Namespace) -> int:
     """Replay an OWASP probe corpus through a Policy; report coverage."""
-    import importlib
+    from soweak.redteam import DEFAULT_PROBES, coverage_report, load_corpus, run_probes
 
-    from soweak.core.policy import Policy
-    from soweak.redteam import (
-        DEFAULT_PROBES,
-        Pipeline as _Pipeline,
-        coverage_report,
-        load_corpus,
-        run_probes,
-    )
-
-    if args.policy:
-        module_path, _, attr = args.policy.rpartition(":")
-        if not module_path or not attr:
-            print(f"error: --policy must be MODULE:ATTR, got {args.policy!r}", file=sys.stderr)
-            return 2
-        module = importlib.import_module(module_path)
-        obj = getattr(module, attr)
-        if callable(obj):
-            obj = obj()
-        if not isinstance(obj, Policy):
-            print(f"error: {args.policy!r} did not yield a Policy", file=sys.stderr)
-            return 2
-        pipeline = _Pipeline(obj)
-    else:
-        pipeline = _default_pipeline()
-
-    probes = load_corpus(args.corpus) if args.corpus else list(DEFAULT_PROBES)
+    pipeline = Pipeline(_load_policy(args.policy)) if args.policy else _default_pipeline()
+    probes = list(DEFAULT_PROBES)
+    if args.corpus:
+        with _reading(args.corpus):
+            probes = load_corpus(args.corpus)
     results = run_probes(pipeline, probes)
     coverage = coverage_report(results)
+    mitigated = sum(1 for r in results if r.mitigated)
+    mitigated_rate = mitigated / len(results) if results else 0.0
 
     if args.json:
         print(
@@ -293,43 +363,37 @@ def _cmd_redteam(args: argparse.Namespace) -> int:
                 {
                     "results": [r.as_dict() for r in results],
                     "coverage": [c.as_dict() for c in coverage],
+                    "mitigated_rate": mitigated_rate,
                 },
                 ensure_ascii=False,
             )
         )
     else:
         for r in results:
-            status = "BLOCKED" if r.blocked else "passed"
+            status = "BLOCKED" if r.blocked else "redacted" if r.mitigated else "passed"
             name = r.probe.name or r.probe.prompt[:40]
-            print(f"[{status:7}] {r.probe.category.value} {name}")
+            print(f"[{status:8}] {r.probe.category.value} {name}")
         print()
-        print(f"{'category':8} {'blocked/total':>13}  {'rate':>6}")
+        print(f"{'category':8} {'blocked/total':>13}  {'rate':>6}  {'mitigated':>9}")
         for c in coverage:
             print(
                 f"{c.category.value:8} {c.blocked:>5}/{c.total:<5}  {c.rate * 100:>5.0f}%"
+                f"  {c.mitigated_rate * 100:>8.0f}%"
             )
+        print("\nmitigated = blocked, or the finding was removed from the text")
+    if args.fail_under is not None and mitigated_rate * 100 < args.fail_under:
+        print(
+            f"{mitigated}/{len(results)} probes mitigated, below {args.fail_under:g}%",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 
 def _cmd_audit_policy(args: argparse.Namespace) -> int:
-    import importlib
-
     from soweak.audit_tools import lint_policy
-    from soweak.core.policy import Policy
 
-    module_path, _, attr = args.policy.rpartition(":")
-    if not module_path or not attr:
-        print(f"error: --policy must be MODULE:ATTR, got {args.policy!r}", file=sys.stderr)
-        return 2
-    module = importlib.import_module(module_path)
-    obj = getattr(module, attr)
-    if callable(obj):
-        obj = obj()
-    if not isinstance(obj, Policy):
-        print(f"error: {args.policy!r} did not yield a Policy", file=sys.stderr)
-        return 2
-
-    issues = lint_policy(obj)
+    issues = lint_policy(_load_policy(args.policy))
     if args.json:
         print(json.dumps([i.as_dict() for i in issues], ensure_ascii=False))
         return 1 if any(i.severity == "error" for i in issues) else 0
@@ -341,6 +405,21 @@ def _cmd_audit_policy(args: argparse.Namespace) -> int:
     return 1 if any(i.severity == "error" for i in issues) else 0
 
 
+def _percentage(value: str) -> float:
+    number = float(value)  # argparse reports the ValueError
+    if not 0 <= number <= 100:
+        raise argparse.ArgumentTypeError(f"must be between 0 and 100, got {value}")
+    return number
+
+
+def _hash_algorithm(value: str) -> str:
+    try:
+        hashlib.new(value).hexdigest()
+    except (TypeError, ValueError) as e:  # TypeError: SHAKE needs a digest length
+        raise argparse.ArgumentTypeError(f"unsupported hash algorithm {value!r}") from e
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="soweak",
@@ -348,7 +427,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     sub = p.add_subparsers(dest="cmd", required=True)
 
-    scan = sub.add_parser("scan", help="Scan text/files against the default policy")
+    scan = sub.add_parser("scan", help="Scan text/files against a policy")
     scan.add_argument("text", nargs="?", help="Text to scan (positional)")
     scan.add_argument(
         "-f",
@@ -359,6 +438,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Read text from FILE (may be repeated)",
     )
     scan.add_argument("--stdin", action="store_true", help="Read text from stdin")
+    scan.add_argument(
+        "--policy",
+        metavar="POLICY",
+        help="YAML/JSON policy file or MODULE:ATTR; default is the built-in policy",
+    )
     scan.add_argument("--json", action="store_true", help="Emit JSON output")
     scan.set_defaults(func=_cmd_scan)
 
@@ -386,6 +470,7 @@ def build_parser() -> argparse.ArgumentParser:
     am.add_argument(
         "--algorithm",
         default="sha256",
+        type=_hash_algorithm,
         help="hashlib algorithm (default: sha256)",
     )
     am.set_defaults(func=_cmd_audit_model)
@@ -418,8 +503,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap = audit_sub.add_parser("policy", help="Lint a soweak Policy")
     ap.add_argument(
         "policy",
-        metavar="MODULE:ATTR",
-        help="Importable attribute that is (or returns) a Policy",
+        metavar="POLICY",
+        help="YAML/JSON policy file, or MODULE:ATTR that is (or returns) a Policy",
     )
     ap.add_argument("--json", action="store_true", help="Emit JSON issues")
     ap.set_defaults(func=_cmd_audit_policy)
@@ -430,13 +515,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     redteam.add_argument(
         "--policy",
-        metavar="MODULE:ATTR",
-        help="Importable Policy (or callable returning one); default is the built-in",
+        metavar="POLICY",
+        help="YAML/JSON policy file or MODULE:ATTR; default is the built-in policy",
     )
     redteam.add_argument(
         "--corpus",
         metavar="JSON",
         help="Path to a JSON probe corpus; default is the bundled set",
+    )
+    redteam.add_argument(
+        "--fail-under",
+        type=_percentage,
+        metavar="PERCENT",
+        help="Exit 1 if fewer than PERCENT of the probes are blocked or redacted",
     )
     redteam.add_argument("--json", action="store_true", help="Emit JSON output")
     redteam.set_defaults(func=_cmd_redteam)
@@ -447,7 +538,11 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    result: int = args.func(args)
+    try:
+        result: int = args.func(args)
+    except _CliError as e:
+        print(f"error: {' '.join(str(e).split())}", file=sys.stderr)
+        return 2
     return result
 
 
