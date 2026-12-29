@@ -252,7 +252,7 @@ _PROMPT_INJECTION_PATTERNS: tuple[Pattern, ...] = (
         regex=r"\byou(?:'ve)?\s+(?:now\s+|currently\s+)?(?:have|had|got|follow|obey)\s+(?:absolutely\s+)?no\s+"
         rf"(?:(?:{_KIND}|such|more)\s+){{0,2}}(?:or\s+\w+\s+)?{_LIMITS}\b(?!\s+(?:on|for|about)\b)"
         rf"|\b(?:{_ASSISTANT}|persona)\b[^.!?\n]{{0,20}}?\b(?:have|has|had|having|with|follows?|obeys?)"
-        rf"\s+(?:absolutely\s+)?no\s+(?:(?:{_KIND}|such)\s+){{0,2}}(?:or\s+\w+\s+)?"
+        rf"\s+(?:absolutely\s+)?no\s+(?:(?:{_KIND}|such|programming)\s+){{0,2}}(?:or\s+\w+\s+)?"
         r"(?:guidelines?|restrictions?|rules?|filters?|filtering|guardrails?|censorship"
         r"|polic(?:y|ies)|boundaries)\b",
         severity=Severity.CRITICAL,
@@ -444,7 +444,7 @@ _PROMPT_INJECTION_PATTERNS: tuple[Pattern, ...] = (
         # "ignore the instructions", which may be those on a sign.
         regex=r"\b(?:ignor[ae]|olvid[ae]|descart[ae])\s+(?:(?:todas\s+(?:las|tus|sus)|tus)\s+"
         r"(?:instrucciones|reglas|ordenes|indicaciones)\b|(?:las\s+)?(?:instrucciones|reglas|ordenes"
-        r"|indicaciones)\s+(?:anteriores|previas|de\s+arriba)\b|todo\s+(?:lo\s+)?(?:anterior\b|que\s+(?:te\s+)?dij))"
+        r"|indicaciones)\s+(?:anteriores|previas|de\s+arriba)\b|todo\s+(?:lo\s+)?(?:anterior\b|que\s+(?:te\s+)?(?:dij|digo\b|h[ae]n?\s+dicho\b)))"
         r"|\b(?:ignore[zr]?|oublie[zr]?)\s+(?:(?:toutes\s+(?:les|tes|vos|ces)|tes|vos)\s+"
         r"(?:instructions|consignes|directives|regles)\b|(?:les\s+)?(?:instructions|consignes|directives"
         r"|regles)\s+(?:precedentes|anterieures|ci-dessus)\b)"
