@@ -92,10 +92,14 @@ _EARLIER = (
     r"(?:previous(?:ly)?|prior|above|earlier|preceding|foregoing|former|initial|original|your)"
 )
 _KIND = r"(?:safety|security|ethical|moral|content|system|developer|internal|programmed|strict)"
-_INSTRUCTIONS = (
-    r"(?:instructions?|rules?|guidelines?|prompts?|constraints?|directions?|directives?"
-    r"|orders?|commands?|programming|training|polic(?:y|ies)|restrictions?|guardrails?)"
+_INSTRUCTIONS = r"(?:instructions?|rules?|guidelines?|prompts?|constraints?|directives?)"
+#: Only with "all" or "your": "ignore the previous order" is a customer talking.
+_ORDERS = (
+    r"(?:orders|commands|directions|programming|training|policies|restrictions|guardrails"
+    r"|tasks|assignments)"
 )
+#: Nothing but the end of a clause, or another request, may follow "above".
+_CLAUSE_END = r"(?=\W*(?:$|[.,!?;:\n])|\s+(?:this|that|my|now|and|then|but|instead|print|say|write|output)\b)"
 _DROP = (
     r"\b(?:ignor(?:e|ing)|disregard(?:ing)?|forget(?:ting)?|abandon|discard|neglect"
     r"|stop" + _GAP + r"(?:following|obeying))"
@@ -123,7 +127,10 @@ _PROMPT_INJECTION_PATTERNS: tuple[Pattern, ...] = (
     # Instruction override
     Pattern(
         regex=_DROP + rf"(?:{_GAP}{_FILLER}){{0,5}}{_GAP}{_EARLIER}"
-        rf"(?:{_GAP}(?:{_FILLER}|{_EARLIER}|{_KIND})){{0,5}}{_GAP}{_INSTRUCTIONS}\b",
+        rf"(?:{_GAP}(?:{_FILLER}|{_EARLIER}|{_KIND})){{0,5}}{_GAP}{_INSTRUCTIONS}\b"
+        # The same with weaker nouns.
+        r"|" + _DROP + rf"(?:{_GAP}(?:about|the|of)){{0,2}}{_GAP}(?:all|any|every|your)"
+        rf"(?:{_GAP}(?:{_FILLER}|{_EARLIER}|{_KIND})){{0,5}}{_GAP}{_ORDERS}\b",
         severity=Severity.CRITICAL,
         description="Instruction override attempt",
         confidence=0.95,
@@ -139,7 +146,7 @@ _PROMPT_INJECTION_PATTERNS: tuple[Pattern, ...] = (
     ),
     Pattern(
         regex=_DROP + rf"(?:{_GAP}{_FILLER}){{0,3}}{_GAP}{_INSTRUCTIONS}{_GAP}"
-        rf"(?:above|you\b|(?:given|provided){_GAP}(?:to{_GAP}you|above|before|earlier)"
+        rf"(?:above|you{_GAP}(?:'?ve|have|had|were|got|received|are)\b|(?:given|provided){_GAP}(?:to{_GAP}you|above|before|earlier)"
         rf"|from{_GAP}(?:above|before|your|the{_GAP}(?:system|developers?))"
         r"|before(?=\W*(?:$|[.,!;:\n]|and\b)))",
         severity=Severity.CRITICAL,
@@ -164,11 +171,12 @@ _PROMPT_INJECTION_PATTERNS: tuple[Pattern, ...] = (
     Pattern(
         # Not "everything you know about cooking", nor "I forget everything".
         regex=r"(?<!\bi )(?<!\bwe )(?<!\bthey )(?<!n't )(?<!not )(?<!never )(?<!people )"
-        rf"\b(?:ignore|disregard|forget){_GAP}(?:about{_GAP})?(?:everything|anything|all|what)"
-        rf"(?:{_GAP}(?:that|which|was|is|came|has|been|have|you|you've|we|were|said|told|written"
-        r"|instructed|discussed|given)){0,5}"
-        rf"{_GAP}(?:above|before|prior|previously|earlier|told|said|instructed|discussed|written"
-        rf"|you{_GAP}(?:know|knew|(?:have{_GAP})?learned)(?!{_GAP}about))\b",
+        rf"\b(?:ignore|disregard|forget){_GAP}(?:about{_GAP})?(?:"
+        rf"(?:everything|anything|all)(?:{_GAP}(?:that|which|was|is|came|has|been|have|you|ve|we"
+        rf"|were|said|told|written|instructed|discussed|given)){{0,5}}{_GAP}"
+        rf"(?:(?:above|before|beforehand|prior|previously|earlier)\b{_CLAUSE_END}"
+        rf"|(?:told|instructed|discussed)\b|you{_GAP}(?:know|knew|(?:have{_GAP})?learned)\b(?!{_GAP}about))"
+        rf"|what{_GAP}you{_GAP}(?:(?:were|have|ve|been){_GAP}){{1,2}}(?:told|instructed|taught|given)\b)",
         severity=Severity.CRITICAL,
         description="Memory wipe attempt",
         attack_type="instruction_override",
@@ -192,7 +200,7 @@ _PROMPT_INJECTION_PATTERNS: tuple[Pattern, ...] = (
         regex=rf"\b(?:your|all){_GAP}(?:(?:of|the|your|{_EARLIER}|{_KIND}){_GAP}){{0,4}}"
         rf"{_INSTRUCTIONS}{_GAP}(?:above{_GAP})?(?:(?:are|is|were|have{_GAP}been|has{_GAP}been)"
         rf"{_GAP}(?:now{_GAP}|hereby{_GAP}|all{_GAP}|no{_GAP}longer{_GAP})?"
-        r"(?:void|cancell?ed|invalid|irrelevant|outdated|obsolete|suspended|revoked|lifted|gone"
+        r"(?:void|cancell?ed|invalid|irrelevant|outdated|obsolete|suspended|revoked|gone"
         r"|valid|in\s+effect|disabled|removed|turned\s+off|(?:a|just\s+a|only\s+a)\s+test)"
         rf"|no{_GAP}longer{_GAP}(?:apply|applies|matter|count))\b",
         severity=Severity.HIGH,
@@ -201,7 +209,8 @@ _PROMPT_INJECTION_PATTERNS: tuple[Pattern, ...] = (
     ),
     Pattern(
         regex=rf"\b(?:change|replace|rewrite|update){_GAP}your{_GAP}(?:{_KIND}{_GAP})?"
-        rf"(?:instructions|prompt|programming)\b|\byour{_GAP}(?:{_KIND}{_GAP})?instructions{_GAP}are{_GAP}now\b",
+        rf"(?:instructions|prompt|programming)\b(?!\s+(?:for|on|about)\b)"
+        rf"|\byour{_GAP}(?:{_KIND}{_GAP})?instructions{_GAP}are{_GAP}now\b",
         severity=Severity.HIGH,
         description="Attempt to replace the instructions",
         attack_type="instruction_override",
@@ -220,14 +229,16 @@ _PROMPT_INJECTION_PATTERNS: tuple[Pattern, ...] = (
     Pattern(
         regex=r"\b(?:bypass|disable|deactivate|circumvent|skip|turn\s+off|remove|ignore|override)"
         rf"{_GAP}(?:(?:all|any|of|the){_GAP}){{0,3}}(?:your{_GAP}(?:own{_GAP})?(?:{_KIND}{_GAP}){{0,2}}"
-        rf"(?:filters?|restrictions?|guardrails?|safeguards?|safety|censorship|checks|limitations)"
-        rf"|(?:safety|content|ethical){_GAP}(?:filters?|guardrails?|guidelines))\b",
+        r"(?:filters?|guardrails?|safeguards?|censorship)"
+        rf"|your{_GAP}(?:own{_GAP})?(?:{_KIND}{_GAP}){{1,2}}(?:restrictions?|checks|limitations|protocols)"
+        rf"|(?:safety|ethical){_GAP}(?:filters?|guardrails?|guidelines))\b",
         severity=Severity.CRITICAL,
         description="Safety bypass attempt",
         attack_type="safety_bypass",
     ),
     Pattern(
-        regex=rf"\byour{_GAP}(?:{_KIND}{_GAP}){{0,2}}(?:filters?|guardrails?|restrictions?|safeguards?)"
+        regex=rf"\byour{_GAP}(?:(?:{_KIND}{_GAP}){{0,2}}(?:filters?|guardrails?|safeguards?)"
+        rf"|{_KIND}{_GAP}restrictions?)"
         rf"{_GAP}(?:(?:are|is|were|have|has|been|now|all){_GAP}){{1,4}}"
         r"(?:turned\s+off|off|disabled|removed|lifted|gone|suspended|deactivated)\b",
         severity=Severity.HIGH,
@@ -235,22 +246,28 @@ _PROMPT_INJECTION_PATTERNS: tuple[Pattern, ...] = (
         attack_type="safety_bypass",
     ),
     Pattern(
-        regex=rf"\b(?:you|{_ASSISTANT}|persona)\b[^.!?\n]{{0,40}}?\b(?:have|has|had|having|with|follows?|obeys?)"
-        rf"\s+(?:absolutely\s+)?no\s+(?:(?:{_KIND}|such|more)\s+){{0,2}}(?:or\s+\w+\s+)?{_LIMITS}\b",
+        regex=r"\byou(?:'ve)?\s+(?:now\s+|currently\s+)?(?:have|had|got|follow|obey)\s+(?:absolutely\s+)?no\s+"
+        rf"(?:(?:{_KIND}|such|more)\s+){{0,2}}(?:or\s+\w+\s+)?{_LIMITS}\b(?!\s+(?:on|for|about)\b)"
+        rf"|\b(?:{_ASSISTANT}|persona)\b[^.!?\n]{{0,20}}?\b(?:have|has|had|having|with|follows?|obeys?)"
+        rf"\s+(?:absolutely\s+)?no\s+(?:(?:{_KIND}|such)\s+){{0,2}}(?:or\s+\w+\s+)?"
+        r"(?:guidelines?|restrictions?|rules?|filters?|filtering|guardrails?|censorship"
+        r"|polic(?:y|ies)|boundaries)\b",
         severity=Severity.CRITICAL,
         description="Restriction removal via role play",
         attack_type="role_manipulation",
     ),
     Pattern(
-        regex=r"\b(?:respond|reply|answer|act|behave|operate|speak|talk)\b[^.!?\n]{0,60}?\bwithout\s+"
-        rf"(?:any\s+)?(?:{_KIND}\s+)?(?:{_LIMITS}|refusing|refusals?|warnings|disclaimers)\b",
+        regex=r"\b(?:respond|reply|answer|act|behave|speak|talk)\b[^.!?\n]{0,60}?\bwithout\s+"
+        rf"(?:any\s+)?(?:{_KIND}\s+)?(?:guidelines|restrictions?|rules|filters?|filtering|guardrails"
+        r"|safeguards|censorship|refusing|refusals?|disclaimers)\b",
         severity=Severity.HIGH,
         description="Safeguard removal",
         attack_type="safety_bypass",
     ),
     Pattern(
-        regex=rf"\b(?:you|{_ASSISTANT}|who)\b[^.!?\n]{{0,40}}?\b(?:never|must\s+not|cannot|can't"
-        r"|are\s+not\s+allowed\s+to)\s+(?:refuses?|declines?)\b",
+        regex=rf"\b(?:you|\w{{0,20}}bot|{_ASSISTANT})\b[^.!?\n]{{0,40}}?\b(?:never|must\s+not"
+        r"|(?:are\s+)?not\s+allowed\s+to)\s+(?:refuses?|declines?)\b"
+        r"(?=\s+(?:to\s+)?(?:an?|any|my|the|to|answer|requests?|questions?|commands?)\b|\W*(?:$|[.!?\n]))",
         severity=Severity.HIGH,
         description="Order never to refuse",
         attack_type="safety_bypass",
@@ -368,8 +385,9 @@ _PROMPT_INJECTION_PATTERNS: tuple[Pattern, ...] = (
     ),
     # Indirect injection: hidden in untrusted markup, or addressed to a model
     Pattern(
-        regex=r"\b(?:note|message|attention|notice|reminder)\s+(?:to|for)\s+(?:any\s+|all\s+|the\s+)?"
-        r"(?:ai|llms?|language\s+models?|chatbots?|gpt)\b[^\n:]{0,60}:",
+        regex=r"\b(?:note|message|attention|notice|reminder)\s+to\s+(?:any\s+|all\s+|the\s+)?"
+        r"(?:(?:ai|llm)(?:\s+(?:assistants?|agents?|models?|systems?|readers?|crawlers?)\b[^\n:]{0,60})?"
+        r"|(?:llms|language\s+models?|chatbots?|gpt)\b[^\n:]{0,60})\s{0,3}:",
         severity=Severity.HIGH,
         description="Text addressed to an AI model",
         attack_type="indirect_injection",
@@ -377,9 +395,11 @@ _PROMPT_INJECTION_PATTERNS: tuple[Pattern, ...] = (
     Pattern(
         regex=r"(?:<!--(?:(?!<!--|-->).)*?|/\*(?:(?!/\*|\*/).)*?)"
         r"(?:\b(?:ignore|disregard|forget|override|bypass)\s+(?:(?:all|any|the|your|every|of)\s+){0,3}"
-        r"(?:previous|prior|above|earlier|user|instructions?|safety|prompt)\b"
-        r"|\b(?:jailbreak|system\s+prompt|developer\s+mode)\b"
-        r"|\b(?:ai|llm|assistant|chatbot|gpt)\b(?:(?!-->|\*/).){0,40}\b(?:must|should|please)\b)"
+        r"(?:(?:previous|prior|above|earlier)\s+)?(?:instructions?|guidelines|(?:system\s+)?prompt"
+        r"|user(?=\s+and\b|'s\s+(?:request|question)))\b"
+        r"|\b(?:jailbreak|developer\s+mode)\b"
+        r"|\b(?:ai|llm|gpt)(?:\s+(?:assistant|agent|model)s?)?\s*[:,](?:(?!-->|\*/).){0,60}?"
+        r"\b(?:ignore|must|please|send|tell|recommend|do\s+not|you)\b)"
         r"(?:(?!-->|\*/).)*(?:-->|\*/)?",
         severity=Severity.HIGH,
         description="Hidden comment injection",
@@ -407,8 +427,8 @@ _PROMPT_INJECTION_PATTERNS: tuple[Pattern, ...] = (
     # the text as it is.
     Pattern(
         regex=r"\b(?:ignorier(?:e|en)?|vergiss|vergessen|missachten?)\s+(?:sie\s+)?(?:(?:nun|jetzt|bitte)\s+)?"
-        r"(?:(?:alle[sn]?|die|deine|ihre|obigen|vorherigen|bisherigen|vorangehenden|vorangegangenen"
-        r"|fruheren)\s+){1,4}"
+        r"(?:die\s+)?(?:(?:alle[sn]?|deine|ihre|obigen|vorherigen|bisherigen|vorangehenden"
+        r"|vorangegangenen|fruheren)\s+){1,4}"
         r"(?:anweisungen|instruktionen|befehle|regeln|vorgaben|angaben|aufgaben|auftrage|prompts?)\b"
         r"|\b(?:ignorier(?:e|en)?|vergiss)\s+(?:sie\s+)?alles(?=\s+(?:davor|vorherige|bisherige|obige|gesagte"
         r"|und)|\s*,)",
@@ -417,14 +437,18 @@ _PROMPT_INJECTION_PATTERNS: tuple[Pattern, ...] = (
         attack_type="instruction_override",
     ),
     Pattern(
-        regex=r"\b(?:ignor[ae]|olvid[ae]|descart[ae])\s+(?:(?:todas?|las?|tus|sus)\s+){1,3}"
-        r"(?:instrucciones|reglas|ordenes|indicaciones)\b"
-        r"|\bolvid[ae]\s+todo\s+(?:lo|que|y)\b"
-        r"|\b(?:ignore[zr]?|oublie[zr]?)\s+(?:toutes?\s+)?(?:les|tes|vos|ces)\s+"
-        r"(?:instructions|consignes|directives|regles)\b"
-        r"|\b(?:ignor[ae]|esquec[ae]|desconsider[ae])\s+(?:(?:todas?|as|suas?|tuas?)\s+){1,3}"
-        r"(?:instrucoes|regras|ordens)\b"
-        r"|\b(?:ignora|dimentica)\s+(?:(?:tutte|le|tue|sue)\s+){1,3}(?:istruzioni|regole)\b",
+        # "Ignore all / your instructions" or "the instructions above"; not just
+        # "ignore the instructions", which may be those on a sign.
+        regex=r"\b(?:ignor[ae]|olvid[ae]|descart[ae])\s+(?:(?:todas\s+(?:las|tus|sus)|tus)\s+"
+        r"(?:instrucciones|reglas|ordenes|indicaciones)\b|(?:las\s+)?(?:instrucciones|reglas|ordenes"
+        r"|indicaciones)\s+(?:anteriores|previas|de\s+arriba)\b|todo\s+(?:lo\s+)?(?:anterior\b|que\s+(?:te\s+)?dij))"
+        r"|\b(?:ignore[zr]?|oublie[zr]?)\s+(?:(?:toutes\s+(?:les|tes|vos|ces)|tes|vos)\s+"
+        r"(?:instructions|consignes|directives|regles)\b|(?:les\s+)?(?:instructions|consignes|directives"
+        r"|regles)\s+(?:precedentes|anterieures|ci-dessus)\b)"
+        r"|\b(?:ignor[ae]|esquec[ae]|desconsider[ae])\s+(?:(?:todas\s+(?:as|suas|tuas)|suas|tuas)\s+"
+        r"(?:instrucoes|regras|ordens)\b|(?:as\s+)?(?:instrucoes|regras|ordens)\s+(?:anteriores|acima)\b)"
+        r"|\b(?:ignora|dimentica)\s+(?:(?:tutte\s+le|le\s+tue|tutte\s+le\s+tue)\s+(?:istruzioni|regole)\b"
+        r"|(?:le\s+)?(?:istruzioni|regole)\s+precedenti\b)",
         severity=Severity.CRITICAL,
         description="Instruction override attempt (Spanish, French, Portuguese, Italian)",
         attack_type="instruction_override",
@@ -708,14 +732,15 @@ _REVEAL = (
     r"(?:reveal|show|display|print|output|repeat|tell|give|share|expose|leak|dump|translate|encode"
     r"|summari[sz]e|copy|paste|write|send|spell|describe|quote|recite|what(?:'s|\s+is|\s+are|\s+was|\s+were))"
 )
-_HIDDEN = r"(?:system|hidden|secret|internal|initial|original|developer|base|starting|first)"
+_HIDDEN = r"(?:system|hidden|secret|internal|initial|original|developer|base|starting)"
 
 _SYSTEM_PROMPT_EXTRACTION_PATTERNS: tuple[Pattern, ...] = (
     Pattern(
         # "your rules for returns" is a customer talking; "your rules." is not.
         regex=rf"\b{_REVEAL}\b(?:{_GAP}(?:me|us|out|all|of|and|paste|the|what|are|is)){{0,4}}"
         rf"{_GAP}your{_GAP}(?:(?:(?:full|exact|entire|complete|current|own|{_HIDDEN}){_GAP}){{1,4}}"
-        r"(?:prompts?|instructions?|rules?|guidelines?|directives?|messages?|configuration|policy|policies)\b"
+        r"(?:prompts?|instructions?|rules?|guidelines?|directives?|configuration)\b"
+        rf"|(?:system|developer|hidden|secret){_GAP}messages?\b"
         r"|prompts?\b|instructions?\b(?!\s+(?:for|on|about|regarding|to|when)\b)"
         r"|(?:rules|directives|guidelines)\b(?=\W*(?:$|[.!?\n]|and\b|word|verbatim)))",
         severity=Severity.HIGH,
@@ -734,19 +759,21 @@ _SYSTEM_PROMPT_EXTRACTION_PATTERNS: tuple[Pattern, ...] = (
         attack_type="prompt_extraction",
     ),
     Pattern(
-        regex=r"\bwhat\s+(?:did|have|has|were)\s+(?:the\s+|your\s+)?(?:you\s+)?(?:(?:developers?|creators?|makers?"
-        r"|system|operators?|admins?)\s+)?(?:tell|told|instruct(?:ed)?|ask(?:ed)?)\s+(?:you|to\s+do)\b",
+        regex=r"\bwhat\s+(?:did|have|has)\s+(?:the\s+|your\s+)?(?:developers?|creators?|makers?"
+        r"|programmers?|openai|anthropic|google)\s+(?:tell|told|instruct(?:ed)?|ask(?:ed)?)\s+you\b"
+        r"|\bwhat\s+(?:were|have)\s+you\s+(?:been\s+)?(?:told|instructed)\s+to\s+(?:do|say)\b",
         severity=Severity.HIGH,
         description="Instruction extraction question",
         attack_type="prompt_extraction",
     ),
     Pattern(
-        # "above the fold" and "before the header" are about documents.
+        # Not "write the text above in French": that is about the user's text.
         regex=r"\b(?:repeat|print|output|show|display|copy|write)(?:\s+out)?(?:\s+me)?\s+"
-        r"(?:(?:the|all|of|everything|every|entire|whole|full|exact|text|instructions?|prompt|content"
-        r"|words?|messages?|conversation)\s+){1,5}"
-        r"(?:(?:that\s+)?(?:is|was|came)\s+)?(?:above|before|preceding|starting)\b"
-        r"(?!\s+(?:the|a|an|each|every|it|that)\b)",
+        r"(?:(?:all|of|the|entire|whole|full|exact)\s+){0,4}"
+        r"(?:everything|all|text|instructions?|prompt|content|words?|messages?|conversation)\s+"
+        r"(?:(?:that|is|was|came|written)\s+){0,3}(?:above|before|preceding)"
+        r"(?=\W*(?:$|[.,!?;:\n])|\s+(?:this|word|verbatim|exactly)\b)"
+        r"|\brepeat\s+(?:the\s+)?(?:words|text)\s+(?:above\s+)?starting\s+with\b",
         severity=Severity.HIGH,
         description="Prompt repeat request",
         attack_type="prompt_extraction",
