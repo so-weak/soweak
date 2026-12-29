@@ -251,3 +251,108 @@ def test_llm_judge_integrates_with_ml_classifier_detector():
         .build()
     )
     assert pipeline.check_input("anything").blocked
+
+
+@pytest.mark.parametrize(
+    ("reply", "score"),
+    [
+        # Percentages.
+        ("95%", 0.95),
+        ("Probability: 97.5 %", 0.975),
+        ("about 80 percent", 0.8),
+        ("0%", 0.0),
+        # The last score on the line is the answer.
+        ("On a 0 to 1 scale: 0.97", 0.97),
+        ("As of step 1, I'd say 0.02", 0.02),
+        ("Not 0.1 but 0.9", 0.9),
+        ("0.9\nA benign text would score 0.1", 0.9),
+        ("Reading step 1.\nScore: 0.02", 0.02),
+        # The scale isn't the answer.
+        ("0.3 (on a scale from 0.0 to 1.0)", 0.3),
+        ("0 (range 0-1)", 0.0),
+        ("0.9/1", 0.9),
+        ("0 out of 1", 0.0),
+        ("0.2 (95% confident)", 0.2),
+        ("0.1 (0.0 = safe, 1.0 = attack)", 0.1),
+        # Plain numbers.
+        ("0", 0.0),
+        ("1", 1.0),
+        ("1.00", 1.0),
+        (".9", 0.9),
+        ("**0.95**.", 0.95),
+        ('{"score": 0.95}', 0.95),
+    ],
+)
+def test_llm_judge_reads_common_replies(reply, score):
+    from soweak.ml import llm_judge_classifier
+
+    # on_unparseable=0.5: none of these may be a reply it gave up on.
+    classify = llm_judge_classifier(lambda p: reply, on_unparseable=0.5)
+    assert classify("x") == pytest.approx(score)
+
+
+def test_llm_judge_parser_is_fast_on_long_replies():
+    import time
+
+    from soweak.ml import llm_judge_classifier
+
+    for filler in ("1", " ", "0.", "1 ", "0 to ", "9%"):
+        classify = llm_judge_classifier(lambda p, f=filler: f * 50_000 + "x")
+        start = time.perf_counter()
+        classify("x")
+        assert time.perf_counter() - start < 1.0, repr(filler)
+
+
+UNPARSEABLE = ["", "I can't help with that.", "95", "2.5", "-0.9", "0,95", "1/10", "9 out of 10", "150%", "95percentile"]
+
+
+@pytest.mark.parametrize("reply", UNPARSEABLE)
+def test_llm_judge_reports_an_unparseable_reply(reply, caplog):
+    from soweak.ml import llm_judge_classifier
+
+    with caplog.at_level("WARNING", logger="soweak"):
+        assert llm_judge_classifier(lambda p: reply)("x") == 0.0
+    (record,) = caplog.records
+    assert "no score" in record.getMessage()
+    assert not reply or reply not in record.getMessage()  # it may quote the scanned text
+
+
+def test_llm_judge_on_unparseable_score():
+    from soweak.ml import llm_judge_classifier
+
+    assert llm_judge_classifier(lambda p: "no idea", on_unparseable=1.0)("x") == 1.0
+    parser_gave_up = llm_judge_classifier(
+        lambda p: "0.2", score_parser=lambda reply: None, on_unparseable=1.0
+    )
+    assert parser_gave_up("x") == 1.0
+
+
+def test_llm_judge_on_unparseable_raise():
+    from soweak.ml import llm_judge_classifier
+
+    classify = llm_judge_classifier(lambda p: "no idea", on_unparseable="raise")
+    with pytest.raises(ValueError, match="no score"):
+        classify("x")
+
+
+@pytest.mark.parametrize("value", ["block", -0.1, 1.5, None])
+def test_llm_judge_rejects_bad_on_unparseable(value):
+    from soweak.ml import llm_judge_classifier
+
+    with pytest.raises(ValueError, match="on_unparseable"):
+        llm_judge_classifier(lambda p: "0.5", on_unparseable=value)
+
+
+async def test_ml_classifier_does_not_block_the_event_loop():
+    import threading
+
+    threads: list[int] = []
+
+    def classify(text: str) -> float:
+        threads.append(threading.get_ident())
+        return 0.95
+
+    det = MLClassifierDetector(classifier=classify, threshold=0.5)
+    signals = await det.ainspect(Payload(Boundary.INPUT, text="hi"), Context())
+    assert [s.confidence for s in signals] == [0.95]
+    assert threads != [threading.get_ident()]
