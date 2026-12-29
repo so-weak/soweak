@@ -27,6 +27,7 @@ across replicas or persist across restarts.
 
 from __future__ import annotations
 
+import logging
 import sqlite3
 import threading
 import time
@@ -34,6 +35,35 @@ from abc import ABC, abstractmethod
 from pathlib import Path
 from types import TracebackType
 from typing import Any
+
+_log = logging.getLogger(__name__)
+
+#: How long to keep retrying a database that is locked while it is opened.
+_OPEN_TIMEOUT_SECONDS = 5.0
+
+#: Expired entries removed per recorded event. Every event adds at most one
+#: entry, so anything above 1 keeps up while bounding the work of one call.
+_PRUNE_PER_RECORD = 8
+
+
+def _open_sqlite(path: str) -> sqlite3.Connection:
+    """Open ``path`` in WAL mode, in autocommit (callers use BEGIN/COMMIT).
+
+    SQLite ignores the busy timeout while switching a file to WAL, so workers
+    that start together get "database is locked" straight away. Retry that.
+    """
+    deadline = time.monotonic() + _OPEN_TIMEOUT_SECONDS
+    while True:
+        conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        try:
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            return conn
+        except sqlite3.OperationalError as e:
+            conn.close()
+            if "locked" not in str(e) or time.monotonic() >= deadline:
+                raise
+        time.sleep(0.02)
 
 
 # ---------------------------------------------------------------------------
@@ -60,6 +90,18 @@ class CounterStore(ABC):
     @abstractmethod
     def reset(self, key: str | None = None) -> None:
         """Reset ``key`` to 0, or every key when ``key`` is ``None``."""
+
+    def reset_prefix(self, prefix: str) -> None:
+        """Reset every key that starts with ``prefix``.
+
+        Override this in custom stores. The default can't list keys, so it
+        resets the whole store, which is what budgets did before 3.12.
+        """
+        _log.warning(
+            "%s does not implement reset_prefix(); resetting every key",
+            type(self).__name__,
+        )
+        self.reset()
 
     def close(self) -> None:
         """Release any held resources. Default: no-op."""
@@ -102,6 +144,11 @@ class InMemoryCounterStore(CounterStore):
             else:
                 self._values.pop(key, None)
 
+    def reset_prefix(self, prefix: str) -> None:
+        with self._lock:
+            for key in [k for k in self._values if k.startswith(prefix)]:
+                del self._values[key]
+
 
 class SqliteCounterStore(CounterStore):
     """SQLite-backed counters with a single, lock-serialised connection.
@@ -122,13 +169,7 @@ class SqliteCounterStore(CounterStore):
         self._lock = threading.Lock()
         self._closed = False
         # One persistent connection; concurrent operations serialised via lock.
-        self._conn = sqlite3.connect(
-            self.path,
-            check_same_thread=False,
-            isolation_level=None,  # autocommit; we use explicit BEGIN/COMMIT.
-        )
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA synchronous=NORMAL")
+        self._conn = _open_sqlite(self.path)
         self._conn.execute(self._SCHEMA)
 
     def _check(self) -> None:
@@ -177,6 +218,14 @@ class SqliteCounterStore(CounterStore):
                     "DELETE FROM soweak_counters WHERE key = ?", (key,)
                 )
 
+    def reset_prefix(self, prefix: str) -> None:
+        with self._lock:
+            self._check()
+            self._conn.execute(
+                "DELETE FROM soweak_counters WHERE substr(key, 1, ?) = ?",
+                (len(prefix), prefix),
+            )
+
     def close(self) -> None:
         with self._lock:
             if not self._closed:
@@ -197,7 +246,11 @@ class SqliteCounterStore(CounterStore):
 
 
 class WindowStore(ABC):
-    """Sliding-window event store keyed by string."""
+    """Sliding-window event store keyed by string.
+
+    All timestamps in one store must come from the same clock: the built-in
+    stores drop events of idle keys once a newer event shows they expired.
+    """
 
     @abstractmethod
     def record(self, key: str, timestamp: float, window_seconds: float) -> int:
@@ -232,6 +285,8 @@ class InMemoryWindowStore(WindowStore):
 
     def __init__(self) -> None:
         self._timestamps: dict[str, list[float]] = {}
+        # When each key's last event expires, least recently recorded key first.
+        self._expires: dict[str, float] = {}
         self._lock = threading.Lock()
 
     def record(self, key: str, timestamp: float, window_seconds: float) -> int:
@@ -240,7 +295,18 @@ class InMemoryWindowStore(WindowStore):
             cutoff = timestamp - window_seconds
             bucket[:] = [t for t in bucket if t > cutoff]
             bucket.append(timestamp)
+            expires = timestamp + window_seconds
+            self._expires[key] = max(expires, self._expires.pop(key, expires))
+            self._prune(timestamp)
             return len(bucket)
+
+    def _prune(self, now: float) -> None:
+        for _ in range(_PRUNE_PER_RECORD):
+            oldest = next(iter(self._expires), None)
+            if oldest is None or self._expires[oldest] > now:
+                return
+            del self._expires[oldest]
+            del self._timestamps[oldest]
 
     def count(self, key: str, now: float, window_seconds: float) -> int:
         with self._lock:
@@ -252,33 +318,43 @@ class InMemoryWindowStore(WindowStore):
         with self._lock:
             if key is None:
                 self._timestamps.clear()
+                self._expires.clear()
             else:
                 self._timestamps.pop(key, None)
+                self._expires.pop(key, None)
 
 
 class SqliteWindowStore(WindowStore):
     """SQLite-backed sliding-window store with a single, lock-serialised
     connection."""
 
+    # ``expires`` is NULL in rows written by releases before 3.12. Those rows
+    # still count, and go away when their own key next records an event.
     _SCHEMA = (
         "CREATE TABLE IF NOT EXISTS soweak_events ("
-        "key TEXT NOT NULL, ts REAL NOT NULL"
-        ");"
-        "CREATE INDEX IF NOT EXISTS idx_soweak_events_key_ts ON soweak_events(key, ts)"
+        "key TEXT NOT NULL, ts REAL NOT NULL, expires REAL"
+        ")",
+        "CREATE INDEX IF NOT EXISTS idx_soweak_events_key_ts ON soweak_events(key, ts)",
+        "CREATE INDEX IF NOT EXISTS idx_soweak_events_expires ON soweak_events(expires)",
     )
 
     def __init__(self, path: str | Path) -> None:
         self.path = str(path)
         self._lock = threading.Lock()
         self._closed = False
-        self._conn = sqlite3.connect(
-            self.path,
-            check_same_thread=False,
-            isolation_level=None,
-        )
-        self._conn.execute("PRAGMA journal_mode=WAL")
-        self._conn.execute("PRAGMA synchronous=NORMAL")
-        self._conn.executescript(self._SCHEMA)
+        self._conn = _open_sqlite(self.path)
+        self._create_schema()
+
+    def _create_schema(self) -> None:
+        table, *indexes = self._SCHEMA
+        self._conn.execute("BEGIN IMMEDIATE")
+        self._conn.execute(table)
+        columns = [row[1] for row in self._conn.execute("PRAGMA table_info(soweak_events)")]
+        if "expires" not in columns:
+            self._conn.execute("ALTER TABLE soweak_events ADD COLUMN expires REAL")
+        for index in indexes:
+            self._conn.execute(index)
+        self._conn.execute("COMMIT")
 
     def _check(self) -> None:
         if self._closed:
@@ -295,7 +371,13 @@ class SqliteWindowStore(WindowStore):
                     (key, cutoff),
                 )
                 self._conn.execute(
-                    "INSERT INTO soweak_events(key, ts) VALUES(?, ?)", (key, timestamp)
+                    "DELETE FROM soweak_events WHERE rowid IN "
+                    "(SELECT rowid FROM soweak_events WHERE expires <= ? LIMIT ?)",
+                    (timestamp, _PRUNE_PER_RECORD),
+                )
+                self._conn.execute(
+                    "INSERT INTO soweak_events(key, ts, expires) VALUES(?, ?, ?)",
+                    (key, timestamp, timestamp + window_seconds),
                 )
                 row = self._conn.execute(
                     "SELECT COUNT(*) FROM soweak_events WHERE key = ? AND ts > ?",
