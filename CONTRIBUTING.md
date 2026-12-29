@@ -70,7 +70,8 @@ soweak/
 ├── redteam.py             # OWASP probe corpus + run_probes + coverage_report
 ├── config.py              # YAML/JSON policy loader + detector/enforcer registries
 ├── cli.py                 # soweak {scan, list, audit, redteam, version}
-└── adapters/              # SecureOpenAI, SecureAnthropic, SecureGemini, LangChain guard
+└── adapters/              # OpenAI, Anthropic, Google Gen AI, Gemini (retired SDK), LangChain
+    └── _guard.py          # shared: what to scan, in which order, and streams
 ```
 
 Adding a new module means deciding which directory it belongs in:
@@ -95,9 +96,9 @@ pip install -e ".[ml,embeddings,output]"
 # Run the suite the way CI does:
 pytest -W error::ResourceWarning
 mypy soweak
-ruff check .
-black --check .
-isort --check .
+ruff check soweak tests
+black --check soweak tests
+isort --check-only soweak tests
 ```
 
 ## What good contributions look like
@@ -160,9 +161,13 @@ Add `soweak/adapters/<name>.py`. Requirements:
 * Lazy-import the third-party SDK and raise a clear `ImportError` with
   the matching `pip install soweak[<name>]` hint if missing.
 * Raise `soweak.adapters.errors.SecurityError` on a BLOCK decision.
-* Cover input *and* output boundaries when both are meaningful.
-* Add a mock-based test suite in `tests/test_adapters.py` — no live API
-  calls in CI.
+* Cover input, tool calls and output, for sync, async and streaming calls,
+  and apply redactions in both directions. `soweak/adapters/_guard.py` does
+  most of this for you.
+* Refuse generation APIs you don't guard. Never forward them silently.
+* Test with the real SDK over a fake HTTP transport, as
+  `tests/test_adapters_wire.py` does, and assert on the request that would
+  have been sent. Hand-written stand-ins for an SDK have hidden real bugs here.
 * Add `soweak/adapters/<name>.py` exports to `soweak/adapters/__init__.py`
   is *not* required (lazy import keeps `[<name>]` opt-in).
 * Add a runnable example in `examples/<name>_example.py`.
@@ -184,9 +189,8 @@ Callers can pin with `pack.require_version("1.1")`.
 
 ## Code style
 
-* `black .` — line length 100.
-* `isort --profile=black` — line length 100.
-* `ruff check .` — `pyproject.toml` lists the rules.
+* `black` and `isort`, line length 100.
+* `ruff`: `pyproject.toml` lists the rules.
 * `mypy soweak` — must pass.
 * Public APIs have type hints; internal helpers may be inferred.
 * No comments that restate what the code does. Comments are for *why*.
@@ -196,7 +200,7 @@ Callers can pin with `pack.require_version("1.1")`.
 
 * `pytest -W error::ResourceWarning` is the contract — no leaks.
 * Tests live in `tests/`, mirroring the source layout.
-* No network-dependent tests; mock SDKs at the adapter boundary.
+* No test may use the network. Fake the HTTP transport, not the SDK.
 * New regex patterns require both a positive and a negative case.
 * New detectors require at least one pipeline-integration test.
 * Concurrency claims must be verified with `ThreadPoolExecutor` in
@@ -211,6 +215,8 @@ Callers can pin with `pack.require_version("1.1")`.
   out-of-scope boundary.
 * Update `MIGRATION.md` if you introduce a backward-incompatible change.
 * Update the relevant README section for any new public API.
+  `tests/test_docs.py` checks the Python samples, and runs those whose
+  comments show a result (`# -> value`).
 
 ## Pull requests
 

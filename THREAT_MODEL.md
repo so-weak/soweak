@@ -12,9 +12,9 @@ soweak runs **as middleware inside your application process**. It assumes:
 1. The application code (the policy definition, the call sites of
    `pipeline.check_input` etc.) is trusted. If the attacker can modify
    your Python, soweak provides no value.
-2. The LLM provider is honest-but-curious. We don't try to defend
-   against a malicious provider returning forged tool calls in a
-   structured-output stream.
+2. The LLM provider returns what the model produced. The *model* is not
+   trusted: its replies and tool calls are checked like any other input,
+   because text it read may have taken it over.
 3. The host environment is not under active root-level compromise.
 4. Optional dependencies (bleach, sqlparse, sentence-transformers,
    transformers) are honest implementations of their advertised APIs.
@@ -116,10 +116,16 @@ for the decision the enforcer made**: a BLOCK is reliable, an ALLOW means
   install `[output]` (which delegates to `bleach`).
 * **`is_safe_sql` baseline** is regex-only. For any execution path that
   takes generated SQL, install `[output]` (which adds `sqlparse`).
-* **`StreamingPipeline.guard` scans at `scan_every_chars` boundaries.**
-  An injection payload entirely contained in a single chunk smaller than
-  `scan_every_chars` may briefly be yielded before the next scan; the
-  scan that catches it will raise `SecurityError` on the *next* yield.
+* **Streams are guarded with a limited look-back.** Text is released only
+  after it was scanned, except that the last `holdback_chars` (100) characters
+  are all that is kept back. A match longer than that, whose end arrives after
+  its beginning was released, is still blocked, but its first part was already
+  shown.
+* **Adapters guard the calls they list, and nothing else.** Other generation
+  APIs are refused. Anything you call through `client.unguarded`, or through
+  the original client, is not checked.
+* **Only text is scanned.** Images, audio and files in a request pass through
+  unchecked.
 * **`@guarded_tool(approval="human")` blocks the calling thread.** The
   default handler runs synchronously. For non-blocking approval flows,
   supply your own `approval_handler` that queues the request and returns

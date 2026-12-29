@@ -28,9 +28,11 @@ occasionally goes astray.
 
 We treat these as security issues:
 
-* **Bypasses of documented defenses.** A regex that fails to match a
-  variant of a documented prompt-injection probe is a bug; a regex that a
-  carefully encoded payload sidesteps is in scope.
+* **Bypasses of controls that promise a guarantee**: scopes, approvals,
+  budgets, allowlists, tenant isolation, redaction of a match, and an adapter
+  that sends or returns something without checking it.
+* **Encodings that hide a phrase the patterns do match**, such as invisible or
+  look-alike characters.
 * **`@guarded_tool` privilege escalation.** Any input that makes a guarded
   tool execute with scopes the caller's context did not grant, or that
   bypasses the human-approval handler, is in scope.
@@ -49,7 +51,7 @@ We treat these as security issues:
 
 ## What's out of scope
 
-* **The "soweak doesn't catch a novel jailbreak"** category. Pattern packs
+* **A new wording that the patterns miss.** Pattern packs
   are heuristics; please file these as feature requests on the public
   tracker.
 * **Plausible fabrications that pass `GroundingDetector` /
@@ -75,14 +77,14 @@ We treat these as security issues:
 ## Supported versions
 
 We support the **two most recent minor releases** with security fixes —
-currently `3.10.x` and `3.11.x`. Older releases get the fix in the
+currently `3.11.x` and `3.12.x`. Older releases get the fix in the
 release notes only.
 
 | Version  | Supported          |
 | -------- | ------------------ |
+| 3.12.x   | ✅                 |
 | 3.11.x   | ✅                 |
-| 3.10.x   | ✅                 |
-| 3.0–3.9  | Backports on request |
+| 3.0–3.10 | Backports on request |
 | < 3.0    | ❌                 |
 
 ## What you'll get
