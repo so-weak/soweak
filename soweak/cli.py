@@ -9,6 +9,7 @@ Subcommands:
   ``soweak audit deps``     enumerate installed packages, check blocklist (LLM03)
   ``soweak audit canaries`` run a canary corpus through a model callable (LLM04)
   ``soweak audit policy``   lint a soweak Policy for misconfigurations
+  ``soweak audit mcp``      check and pin the tools of an MCP server (LLM03)
   ``soweak redteam``        replay the OWASP probe corpus, report coverage
 
 The default policy applied to ``scan`` is suitable for ad-hoc auditing of
@@ -27,6 +28,7 @@ mismatch, package flagged, canary failed, lint error, red-team rate below
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import hashlib
 import importlib
 import json
@@ -406,6 +408,84 @@ def _cmd_audit_policy(args: argparse.Namespace) -> int:
     return 1 if any(i.severity == "error" for i in issues) else 0
 
 
+def _load_tools(path: str) -> Any:
+    """The answer to ``tools/list``, with or without its JSON-RPC envelope."""
+    with _reading("standard input" if path == "-" else path):
+        text = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
+        data = json.loads(text)
+        if isinstance(data, dict) and isinstance(data.get("result"), dict):
+            data = data["result"]
+        tools = data.get("tools") if isinstance(data, dict) else data
+        if not isinstance(tools, list):
+            raise ValueError("expected a list of tools, or an object with one under 'tools'")
+        return tools
+
+
+def _cmd_audit_mcp(args: argparse.Namespace) -> int:
+    from soweak.mcp import pin_tools, scan_tools, verify_tools
+
+    tools = _load_tools(args.tools)
+    with _reading(args.tools):
+        signals = scan_tools(tools)
+        new_lock = pin_tools(tools) if args.write_lock or args.lock else None
+    changes = None
+    if args.lock:
+        with _reading(args.lock):
+            lock = json.loads(Path(args.lock).read_text(encoding="utf-8"))
+            changes = verify_tools(tools, lock)
+    refused = sorted(
+        {s.metadata["tool"] for s in signals if s.severity >= Severity.HIGH} - set(args.reviewed)
+    )
+    ok = not refused and (changes is None or changes.ok)
+    if args.write_lock and ok:
+        with _reading(args.write_lock):
+            Path(args.write_lock).write_text(
+                json.dumps(new_lock, indent=2) + "\n", encoding="utf-8"
+            )
+
+    if args.json:
+        report = {
+            "ok": ok,
+            "tools": len(tools),
+            "signals": [
+                {
+                    "severity": s.severity.label,
+                    "message": s.message,
+                    "matched_text": s.matched_text,
+                    **s.metadata,
+                }
+                for s in signals
+            ],
+            "changes": None if changes is None else dataclasses.asdict(changes),
+        }
+        print(json.dumps(report))
+        return 0 if ok else 1
+
+    # Names and texts are the server's: escaped, so they can't control the terminal.
+    for s in signals:
+        where = f"{_escaped(s.metadata['tool'])} ({_escaped(s.metadata['path'])})"
+        print(f"[{s.severity.label}] {where}: {s.message}")
+        if s.matched_text:
+            print(f"    {_escaped(s.matched_text)}")
+    for kind in ("added", "removed", "changed"):
+        for name in getattr(changes, kind, ()):
+            print(f"{kind}: {_escaped(name)}")
+    count = f"{len(tools)} tool{'' if len(tools) == 1 else 's'}"
+    print(f"{count} checked: {'ok' if ok else 'failed'}")
+    if args.write_lock:
+        print(
+            f"wrote {args.write_lock}"
+            if ok
+            else f"{args.write_lock} was not written. Look at the tools above; "
+            "accept one with --reviewed NAME"
+        )
+    return 0 if ok else 1
+
+
+def _escaped(text: str) -> str:
+    return json.dumps(text)[1:-1]
+
+
 def _percentage(value: str) -> float:
     number = float(value)  # argparse reports the ValueError
     if not 0 <= number <= 100:
@@ -507,6 +587,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
     ap.add_argument("--json", action="store_true", help="Emit JSON issues")
     ap.set_defaults(func=_cmd_audit_policy)
+
+    amcp = audit_sub.add_parser("mcp", help="Check and pin the tools of an MCP server")
+    amcp.add_argument(
+        "tools", metavar="FILE", help="JSON answer to tools/list, or - for standard input"
+    )
+    amcp.add_argument("--lock", metavar="FILE", help="Fail if the tools differ from this lock")
+    amcp.add_argument(
+        "--write-lock", metavar="FILE", help="Pin the tools in this file if they pass"
+    )
+    amcp.add_argument(
+        "--reviewed",
+        metavar="NAME",
+        action="append",
+        default=[],
+        help="Accept this tool although the scan reports it (repeatable)",
+    )
+    amcp.add_argument("--json", action="store_true", help="Emit JSON results")
+    amcp.set_defaults(func=_cmd_audit_mcp)
 
     redteam = sub.add_parser(
         "redteam",
