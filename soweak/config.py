@@ -38,7 +38,12 @@ Schema (version 1)::
 
 Each detector and enforcer ``type`` is resolved through a registry. Pass
 ``detector_registry=`` / ``enforcer_registry=`` to extend or override the
-defaults with your own factories.
+defaults with your own factories; :func:`from_spec` turns a constructor into one::
+
+    load_policy("policy.yaml", detector_registry={"mine": from_spec(MyDetector)})
+
+A key that isn't part of the schema is an error, so a typo can't silently turn a
+rule off. ``description`` is allowed at the top level and on each rule.
 
 YAML support requires ``pip install soweak[yaml]``. JSON works with no
 extras.
@@ -46,10 +51,13 @@ extras.
 
 from __future__ import annotations
 
+import difflib
 import json
+import re
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping, TypeVar
 
+from soweak.budget import RateLimitEnforcer
 from soweak.core.detector import Detector
 from soweak.core.enforcer import Enforcer
 from soweak.core.policy import Policy, PolicyBuilder
@@ -74,14 +82,17 @@ from soweak.enforcers import (
     ThresholdEnforcer,
 )
 from soweak.grounding import CitationRequiredDetector, GroundingDetector
+from soweak.output import html_sanitizer_enforcer
 from soweak.rag import (
     IndirectInjectionDetector,
     ProvenanceDetector,
     RetrievalAnomalyDetector,
     TenantIsolationDetector,
 )
+from soweak.storage import WindowStore
 from soweak.streaming import RepetitionDetector
 
+_T = TypeVar("_T")
 
 #: Type alias for the detector / enforcer factory protocol.
 DetectorFactory = Callable[..., Detector]
@@ -98,31 +109,69 @@ def _severity(value: str | Severity) -> Severity:
         return value
     try:
         return Severity[value.upper()]
-    except KeyError as e:
+    except (AttributeError, KeyError) as e:
         raise ValueError(
             f"invalid severity {value!r}; expected one of "
             f"{[s.label for s in Severity]}"
         ) from e
 
 
-def _pattern_pack(spec: Mapping[str, Any]) -> PatternPack:
+def from_spec(build: Callable[..., _T], lists: Iterable[str] = ()) -> Callable[..., _T]:
+    """Turn a detector or enforcer constructor into a registry factory.
+
+    Converts what YAML and JSON can express into what constructors expect:
+    severities and boundaries by name, lists to tuples, and null to the
+    constructor's default. ``lists`` names arguments that take several values,
+    so that a single string means one value rather than its characters.
+    """
+    lists = frozenset(lists) | {"boundaries"}
+
+    def factory(**spec: Any) -> _T:
+        kwargs: dict[str, Any] = {}
+        for key, value in spec.items():
+            if value is None:
+                continue
+            if key in lists and isinstance(value, str):
+                value = (value,)
+            if key in ("severity", "min_severity"):
+                value = _severity(value)
+            elif key == "boundaries":
+                value = tuple(Boundary(b) for b in value)
+            elif isinstance(value, list):
+                value = tuple(value)
+            kwargs[key] = value
+        return build(**kwargs)
+
+    return factory
+
+
+def _pattern_pack(spec: Any) -> PatternPack:
     """Build a :class:`PatternPack` from a mapping (for inline custom packs)."""
-    patterns = tuple(
-        Pattern(
-            regex=p["regex"],
-            severity=_severity(p.get("severity", "medium")),
-            description=p.get("description", ""),
-            confidence=float(p.get("confidence", 0.85)),
-            attack_type=p.get("attack_type", ""),
-        )
-        for p in spec.get("patterns", [])
-    )
-    category = OwaspCategory(spec.get("category", "LLM01"))
+    if not isinstance(spec, Mapping):
+        raise ValueError("pack must be a mapping")
     return PatternPack(
         name=spec.get("name", "custom"),
-        category=category,
-        patterns=patterns,
+        category=OwaspCategory(spec.get("category", "LLM01")),
+        patterns=tuple(_pattern(i, p) for i, p in enumerate(spec.get("patterns", []))),
         version=spec.get("version", "1.0"),
+    )
+
+
+def _pattern(index: int, spec: Any) -> Pattern:
+    if not isinstance(spec, Mapping):
+        raise ValueError(f"patterns[{index}] must be a mapping")
+    if "regex" not in spec:
+        raise ValueError(f"patterns[{index}] missing 'regex'")
+    try:
+        re.compile(spec["regex"])
+    except (TypeError, re.error) as e:
+        raise ValueError(f"patterns[{index}] invalid regex {spec['regex']!r}: {e}") from e
+    return Pattern(
+        regex=spec["regex"],
+        severity=_severity(spec.get("severity", "medium")),
+        description=spec.get("description", ""),
+        confidence=float(spec.get("confidence", 0.85)),
+        attack_type=spec.get("attack_type", ""),
     )
 
 
@@ -131,73 +180,35 @@ def _pattern_pack(spec: Mapping[str, Any]) -> PatternPack:
 # ---------------------------------------------------------------------------
 
 
-def _make_canary(*, tokens: list[str], **kwargs: Any) -> CanaryDetector:
-    return CanaryDetector(tokens=tokens, **kwargs)
-
-
 def _make_pattern_match(*, pack: Mapping[str, Any], **kwargs: Any) -> PatternMatchDetector:
     return PatternMatchDetector(_pattern_pack(pack), **kwargs)
-
-
-def _make_indirect_injection(**kwargs: Any) -> IndirectInjectionDetector:
-    return IndirectInjectionDetector(**kwargs)
-
-
-def _make_tenant_isolation(**kwargs: Any) -> TenantIsolationDetector:
-    return TenantIsolationDetector(**kwargs)
-
-
-def _make_provenance(*, required_keys: list[str] | None = None, **kwargs: Any) -> ProvenanceDetector:
-    if required_keys is not None:
-        return ProvenanceDetector(required_keys=tuple(required_keys), **kwargs)
-    return ProvenanceDetector(**kwargs)
-
-
-def _make_retrieval_anomaly(**kwargs: Any) -> RetrievalAnomalyDetector:
-    return RetrievalAnomalyDetector(**kwargs)
-
-
-def _make_citation_required(*, severity: str | None = None, **kwargs: Any) -> CitationRequiredDetector:
-    if severity is not None:
-        return CitationRequiredDetector(severity=_severity(severity), **kwargs)
-    return CitationRequiredDetector(**kwargs)
-
-
-def _make_grounding(*, severity: str | None = None, **kwargs: Any) -> GroundingDetector:
-    if severity is not None:
-        return GroundingDetector(severity=_severity(severity), **kwargs)
-    return GroundingDetector(**kwargs)
-
-
-def _make_repetition(**kwargs: Any) -> RepetitionDetector:
-    return RepetitionDetector(**kwargs)
 
 
 #: Default mapping from string ``type`` to detector factory. Each factory
 #: accepts only keyword arguments matched from the YAML/JSON spec.
 DEFAULT_DETECTOR_REGISTRY: dict[str, DetectorFactory] = {
     # Input (LLM01 / LLM02 / LLM07)
-    "prompt_injection": lambda: prompt_injection_detector(),
-    "input_dlp": lambda: input_dlp_detector(),
-    "system_prompt_extraction": lambda: system_prompt_extraction_detector(),
+    "prompt_injection": from_spec(prompt_injection_detector),
+    "input_dlp": from_spec(input_dlp_detector),
+    "system_prompt_extraction": from_spec(system_prompt_extraction_detector),
     # Output (LLM02 output / LLM05 / LLM07)
-    "output_dlp": lambda: output_dlp_detector(),
-    "output_html": lambda: output_html_detector(),
-    "output_sql": lambda: output_sql_detector(),
-    "output_shell": lambda: output_shell_detector(),
-    "canary": _make_canary,
+    "output_dlp": from_spec(output_dlp_detector),
+    "output_html": from_spec(output_html_detector),
+    "output_sql": from_spec(output_sql_detector),
+    "output_shell": from_spec(output_shell_detector),
+    "canary": from_spec(CanaryDetector, lists=["tokens"]),
     # RAG (LLM08)
-    "indirect_injection": _make_indirect_injection,
-    "tenant_isolation": _make_tenant_isolation,
-    "provenance": _make_provenance,
-    "retrieval_anomaly": _make_retrieval_anomaly,
+    "indirect_injection": from_spec(IndirectInjectionDetector),
+    "tenant_isolation": from_spec(TenantIsolationDetector),
+    "provenance": from_spec(ProvenanceDetector, lists=["required_keys"]),
+    "retrieval_anomaly": from_spec(RetrievalAnomalyDetector),
     # Grounding (LLM09)
-    "citation_required": _make_citation_required,
-    "grounding": _make_grounding,
+    "citation_required": from_spec(CitationRequiredDetector),
+    "grounding": from_spec(GroundingDetector, lists=["retrieval_keys"]),
     # Streaming (LLM10)
-    "repetition": _make_repetition,
+    "repetition": from_spec(RepetitionDetector),
     # Generic
-    "pattern_match": _make_pattern_match,
+    "pattern_match": from_spec(_make_pattern_match),
 }
 
 
@@ -206,38 +217,29 @@ DEFAULT_DETECTOR_REGISTRY: dict[str, DetectorFactory] = {
 # ---------------------------------------------------------------------------
 
 
-def _make_block(*, min_severity: str | None = None, **kwargs: Any) -> BlockEnforcer:
-    if min_severity is not None:
-        return BlockEnforcer(min_severity=_severity(min_severity), **kwargs)
-    return BlockEnforcer(**kwargs)
-
-
-def _make_redact(
-    *,
-    min_severity: str | None = None,
-    placeholder: str | None = None,
-    **kwargs: Any,
-) -> RedactEnforcer:
-    if min_severity is not None:
-        kwargs["min_severity"] = _severity(min_severity)
-    if placeholder is not None:
-        kwargs["placeholder"] = placeholder
-    return RedactEnforcer(**kwargs)
-
-
-def _make_log_only(**kwargs: Any) -> LogOnlyEnforcer:
-    return LogOnlyEnforcer(**kwargs)
-
-
 def _make_threshold(**kwargs: Any) -> ThresholdEnforcer:
+    for key in ("block_at", "warn_at"):
+        if key in kwargs:
+            kwargs[key] = float(kwargs[key])
     return ThresholdEnforcer(**kwargs)
 
 
+def _make_rate_limit(*, store: WindowStore | None = None, **kwargs: Any) -> RateLimitEnforcer:
+    if store is not None and not isinstance(store, WindowStore):
+        raise ValueError(
+            "store must be a WindowStore object; to use one from a policy file, "
+            "register your own factory with enforcer_registry="
+        )
+    return RateLimitEnforcer(store=store, **kwargs)
+
+
 DEFAULT_ENFORCER_REGISTRY: dict[str, EnforcerFactory] = {
-    "block": _make_block,
-    "redact": _make_redact,
-    "log_only": _make_log_only,
-    "threshold": _make_threshold,
+    "block": from_spec(BlockEnforcer),
+    "redact": from_spec(RedactEnforcer),
+    "log_only": from_spec(LogOnlyEnforcer),
+    "threshold": from_spec(_make_threshold),
+    "html_sanitizer": from_spec(html_sanitizer_enforcer, lists=["allowed_tags"]),
+    "rate_limit": from_spec(_make_rate_limit),
 }
 
 
@@ -247,6 +249,25 @@ DEFAULT_ENFORCER_REGISTRY: dict[str, EnforcerFactory] = {
 
 
 SUPPORTED_VERSIONS: tuple[int, ...] = (1,)
+
+_POLICY_KEYS = ("version", "description", "rules")
+_RULE_KEYS = ("name", "description", "boundary", "detectors", "enforcer")
+
+
+def _reject_unknown_keys(path: str, spec: Mapping[str, Any], known: tuple[str, ...]) -> None:
+    for key in spec:
+        if key not in known:
+            close = difflib.get_close_matches(str(key), known, n=1)
+            hint = f"did you mean {close[0]!r}?" if close else f"expected one of {list(known)}"
+            raise ValueError(f"{path} has an unknown key {key!r}; {hint}")
+
+
+def _build(path: str, factory: Callable[..., _T], spec: Mapping[str, Any]) -> _T:
+    """Call ``factory`` with ``spec``; report its errors with the place in the file."""
+    try:
+        return factory(**{k: v for k, v in spec.items() if k != "type"})
+    except (AttributeError, KeyError, TypeError, ValueError, re.error) as e:
+        raise ValueError(f"{path} ({spec['type']!r}): {e}") from e
 
 
 def build_policy(
@@ -273,6 +294,7 @@ def build_policy(
     if enforcer_registry:
         enf_reg.update(enforcer_registry)
 
+    _reject_unknown_keys("policy", data, _POLICY_KEYS)
     builder = PolicyBuilder()
     rules = data.get("rules", [])
     if not isinstance(rules, list):
@@ -281,6 +303,7 @@ def build_policy(
     for i, raw in enumerate(rules):
         if not isinstance(raw, Mapping):
             raise ValueError(f"rules[{i}] must be a mapping, got {type(raw).__name__}")
+        _reject_unknown_keys(f"rules[{i}]", raw, _RULE_KEYS)
         name = raw.get("name", f"rule-{i}")
         boundary_str = raw.get("boundary")
         if not boundary_str:
@@ -311,13 +334,7 @@ def build_policy(
                     f"rules[{i}].detectors[{j}] unknown type {d_type!r}; "
                     f"registered: {sorted(det_reg)}"
                 )
-            kwargs = {k: v for k, v in spec.items() if k != "type"}
-            try:
-                detectors.append(factory(**kwargs))
-            except TypeError as e:
-                raise ValueError(
-                    f"rules[{i}].detectors[{j}] ({d_type!r}): {e}"
-                ) from e
+            detectors.append(_build(f"rules[{i}].detectors[{j}]", factory, spec))
 
         enf_spec = raw.get("enforcer")
         if not enf_spec or not isinstance(enf_spec, Mapping):
@@ -331,13 +348,7 @@ def build_policy(
                 f"rules[{i}].enforcer unknown type {e_type!r}; "
                 f"registered: {sorted(enf_reg)}"
             )
-        enf_kwargs = {k: v for k, v in enf_spec.items() if k != "type"}
-        try:
-            enforcer = e_factory(**enf_kwargs)
-        except TypeError as e:
-            raise ValueError(
-                f"rules[{i}].enforcer ({e_type!r}): {e}"
-            ) from e
+        enforcer = _build(f"rules[{i}].enforcer", e_factory, enf_spec)
 
         clause = {
             Boundary.INPUT: builder.on_input,
@@ -395,5 +406,6 @@ __all__ = [
     "EnforcerFactory",
     "SUPPORTED_VERSIONS",
     "build_policy",
+    "from_spec",
     "load_policy",
 ]

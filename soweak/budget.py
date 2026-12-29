@@ -21,15 +21,20 @@ Example::
     # Pre-call: pipeline blocks if budget is already exhausted.
     pipeline.check_input(prompt, ctx)
 
-    # Post-call: charge actual usage.
+    # Post-call: charge actual usage. A charge that crosses the limit raises
+    # BudgetExceededError and exhausts the scope, so the gate blocks from then on.
     budget.charge(scope=ctx.user_id, tokens=response.usage.total_tokens)
+
+To reserve tokens *before* a call instead, use ``charge(..., preflight=True)``:
+a refused reservation raises too, but leaves the budget untouched.
 """
 
 from __future__ import annotations
 
+import asyncio
 import threading
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, fields
 from typing import Any, Mapping
 
 from typing import Protocol, runtime_checkable
@@ -38,6 +43,7 @@ from soweak.core.detector import Signal
 from soweak.core.enforcer import Action, Decision, Enforcer
 from soweak.core.types import Context, OwaspCategory, Payload, Severity
 from soweak.storage import (
+    IN_MEMORY_STORES,
     CounterStore,
     InMemoryCounterStore,
     InMemoryWindowStore,
@@ -89,12 +95,62 @@ class BudgetExceededError(RuntimeError):
         self.attempted = attempted
 
 
+class _StoredBudget:
+    """Accounting shared by the built-in budgets."""
+
+    _name: str
+    _limit: float
+    _store: CounterStore
+
+    @property
+    def name(self) -> str:
+        return self._name
+
+    @property
+    def store(self) -> CounterStore:
+        return self._store
+
+    def _key(self, scope: str) -> str:
+        return f"{self._name}:{scope}"
+
+    def _overage_key(self, scope: str) -> str:
+        # Doesn't start with ``name:``, so no scope can be named to match it.
+        return f"{self._name}!overage:{scope}"
+
+    def _overage(self, scope: str) -> float:
+        """Refused charges: spent already, but kept out of ``consumed``."""
+        return self._store.get(self._overage_key(scope))
+
+    def _add(self, scope: str, amount: float, preflight: bool) -> float:
+        limit = self._limit - self._overage(scope) if preflight else self._limit
+        new = self._store.add(self._key(scope), amount, limit=limit)
+        if new is None:
+            attempted = self._store.get(self._key(scope)) + amount
+            if not preflight:
+                self._store.add(self._overage_key(scope), amount)
+            raise BudgetExceededError(self._name, scope, self._limit, attempted)
+        return new
+
+    def reset(self, scope: str | None = None) -> None:
+        """Forget what ``scope`` used, or every scope of this budget.
+
+        Budgets are told apart in a shared store by ``name``. Resetting every
+        scope of budget ``"a"`` also resets a budget named ``"a:..."``.
+        """
+        if scope is None:
+            self._store.reset_prefix(self._key(""))
+            self._store.reset_prefix(self._overage_key(""))
+        else:
+            self._store.reset(self._key(scope))
+            self._store.reset(self._overage_key(scope))
+
+
 # ---------------------------------------------------------------------------
 # Token budget
 # ---------------------------------------------------------------------------
 
 
-class TokenBudget:
+class TokenBudget(_StoredBudget):
     """Tracks integer token consumption per scope key (e.g. user, session,
     request).
 
@@ -117,42 +173,26 @@ class TokenBudget:
         self._store: CounterStore = store or InMemoryCounterStore()
 
     @property
-    def name(self) -> str:
-        return self._name
-
-    @property
     def limit(self) -> int:
-        return self._limit
+        return int(self._limit)
 
-    @property
-    def store(self) -> CounterStore:
-        return self._store
-
-    def _key(self, scope: str) -> str:
-        return f"{self._name}:{scope}"
-
-    def charge(self, scope: str, tokens: int) -> int:
+    def charge(self, scope: str, tokens: int, *, preflight: bool = False) -> int:
         """Charge ``tokens`` against ``scope``. Returns new total. Raises
-        :class:`BudgetExceededError` if the charge would exceed the limit."""
-        if tokens < 0:
+        :class:`BudgetExceededError` if the charge would exceed the limit.
+
+        By default the tokens are taken as already spent: after a refused
+        charge ``remaining`` is 0, while ``consumed`` keeps the last total that
+        fit. With ``preflight=True`` a refused charge changes nothing.
+        """
+        if not tokens >= 0:  # also catches NaN
             raise ValueError("tokens must be non-negative")
-        new = self._store.add(self._key(scope), float(tokens), limit=float(self._limit))
-        if new is None:
-            attempted = self._store.get(self._key(scope)) + tokens
-            raise BudgetExceededError(self._name, scope, self._limit, attempted)
-        return int(new)
+        return int(self._add(scope, float(tokens), preflight))
 
     def consumed(self, scope: str) -> int:
         return int(self._store.get(self._key(scope)))
 
     def remaining(self, scope: str) -> int:
-        return max(0, self._limit - self.consumed(scope))
-
-    def reset(self, scope: str | None = None) -> None:
-        if scope is None:
-            self._store.reset()
-        else:
-            self._store.reset(self._key(scope))
+        return max(0, int(self._limit - self.consumed(scope) - self._overage(scope)))
 
 
 # ---------------------------------------------------------------------------
@@ -168,21 +208,40 @@ class ModelPricing:
     output_per_1k: float
 
 
-#: Approximate prices for common models. Update per provider terms.
+#: List prices read off the vendors' pricing pages on 2026-12-30. Prices change:
+#: pass your own ``pricing=`` or call :meth:`CostBudget.register_pricing` for
+#: anything you bill on. A model missing here raises :class:`KeyError` when
+#: charged; it is never free.
+#:
+#: Models whose price depends on the prompt length are left out, because one
+#: flat price would undercount them. That is claude-haiku-5-5, the GPT-5.4 and
+#: later flagships, and gemini-3.1-pro-preview.
 DEFAULT_PRICING: dict[str, ModelPricing] = {
-    "gpt-4o": ModelPricing(input_per_1k=0.0050, output_per_1k=0.0150),
-    "gpt-4o-mini": ModelPricing(input_per_1k=0.00015, output_per_1k=0.00060),
+    # https://platform.claude.com/docs/en/about-claude/pricing
+    "claude-fable-5-2": ModelPricing(input_per_1k=0.0080, output_per_1k=0.0400),
+    "claude-opus-5-6": ModelPricing(input_per_1k=0.0040, output_per_1k=0.0200),
+    "claude-sonnet-5-6": ModelPricing(input_per_1k=0.0020, output_per_1k=0.0100),
     "claude-sonnet-4-5": ModelPricing(input_per_1k=0.0030, output_per_1k=0.0150),
-    "claude-haiku-4-5": ModelPricing(input_per_1k=0.0008, output_per_1k=0.0040),
+    "claude-haiku-4-5": ModelPricing(input_per_1k=0.0010, output_per_1k=0.0050),
+    # https://developers.openai.com/api/docs/pricing
+    "gpt-4o": ModelPricing(input_per_1k=0.0025, output_per_1k=0.0100),
+    "gpt-4o-mini": ModelPricing(input_per_1k=0.00015, output_per_1k=0.00060),
+    # https://ai.google.dev/gemini-api/docs/pricing
+    "gemini-4-carbon": ModelPricing(input_per_1k=0.0040, output_per_1k=0.0200),
+    "gemini-4-neon": ModelPricing(input_per_1k=0.0030, output_per_1k=0.0150),
+    "gemini-4-hydrogen": ModelPricing(input_per_1k=0.0015, output_per_1k=0.0075),
+    # No longer on Google's price list; last known prices.
     "gemini-1.5-pro": ModelPricing(input_per_1k=0.0035, output_per_1k=0.0105),
     "gemini-1.5-flash": ModelPricing(input_per_1k=0.000075, output_per_1k=0.00030),
 }
 
 
-class CostBudget:
+class CostBudget(_StoredBudget):
     """Tracks USD spend per scope, given a per-model pricing table.
 
-    Pricing missing for a requested model raises :class:`KeyError`.
+    Pricing missing for a requested model raises :class:`KeyError`. Every token
+    is charged at the model's flat price: cache, batch, fast-mode and regional
+    rates aren't modelled.
     """
 
     def __init__(
@@ -201,19 +260,8 @@ class CostBudget:
         self._store: CounterStore = store or InMemoryCounterStore()
 
     @property
-    def name(self) -> str:
-        return self._name
-
-    @property
     def limit(self) -> float:
         return self._limit
-
-    @property
-    def store(self) -> CounterStore:
-        return self._store
-
-    def _key(self, scope: str) -> str:
-        return f"{self._name}:{scope}"
 
     def register_pricing(self, model: str, pricing: ModelPricing) -> None:
         with self._pricing_lock:
@@ -231,31 +279,52 @@ class CostBudget:
         ) * rate.output_per_1k
 
     def charge(
-        self, scope: str, model: str, input_tokens: int, output_tokens: int
+        self,
+        scope: str,
+        model: str,
+        input_tokens: int,
+        output_tokens: int,
+        *,
+        preflight: bool = False,
     ) -> float:
+        """Charge one call's cost against ``scope``. Returns new total in USD.
+
+        Refused charges and ``preflight`` work as in :meth:`TokenBudget.charge`.
+        """
+        if not (input_tokens >= 0 and output_tokens >= 0):
+            raise ValueError("token counts must be non-negative")
         cost = self._cost_of(model, input_tokens, output_tokens)
-        new = self._store.add(self._key(scope), cost, limit=self._limit)
-        if new is None:
-            attempted = self._store.get(self._key(scope)) + cost
-            raise BudgetExceededError(self._name, scope, self._limit, attempted)
-        return float(new)
+        return self._add(scope, cost, preflight)
 
     def consumed(self, scope: str) -> float:
         return float(self._store.get(self._key(scope)))
 
     def remaining(self, scope: str) -> float:
-        return max(0.0, self._limit - self.consumed(scope))
-
-    def reset(self, scope: str | None = None) -> None:
-        if scope is None:
-            self._store.reset()
-        else:
-            self._store.reset(self._key(scope))
+        return max(0.0, self._limit - self.consumed(scope) - self._overage(scope))
 
 
 # ---------------------------------------------------------------------------
 # Enforcers
 # ---------------------------------------------------------------------------
+
+
+def _check_scope_attr(scope_attr: str) -> str:
+    """Reject a ``scope_attr`` that no context has.
+
+    It would read as unset, and put every caller in one shared bucket.
+    """
+    known: set[str] = set()
+    classes: list[type[Context]] = [Context]
+    while classes:
+        cls = classes.pop()
+        known.update(f.name for f in fields(cls))
+        classes.extend(cls.__subclasses__())
+    known.discard("metadata")
+    if scope_attr not in known:
+        raise ValueError(
+            f"unknown scope_attr {scope_attr!r}; expected a Context field: {sorted(known)}"
+        )
+    return scope_attr
 
 
 class BudgetEnforcer(Enforcer):
@@ -273,7 +342,7 @@ class BudgetEnforcer(Enforcer):
         name: str | None = None,
     ) -> None:
         self._budget = budget
-        self._scope_attr = scope_attr
+        self._scope_attr = _check_scope_attr(scope_attr)
         self._name = name or f"budget[{budget.name}]"
 
     @property
@@ -300,6 +369,14 @@ class BudgetEnforcer(Enforcer):
         if signals:
             return Decision(Action.WARN, payload, list(signals))
         return Decision.allow(payload)
+
+    async def adecide(
+        self, payload: Payload, signals: list[Signal], ctx: Context
+    ) -> Decision:
+        store = getattr(self._budget, "store", None)
+        if store is None or isinstance(store, IN_MEMORY_STORES):
+            return self.decide(payload, signals, ctx)
+        return await asyncio.to_thread(self.decide, payload, signals, ctx)
 
 
 class RateLimiter:
@@ -343,7 +420,12 @@ class RateLimiter:
 
 
 class RateLimitEnforcer(Enforcer):
-    """Block when the caller's scope has used too many requests this window."""
+    """Block when the caller's scope has used too many requests this window.
+
+    A payload whose metadata has a truthy ``"part"`` (a later piece of a request
+    scanned in pieces) or ``"partial"`` (a scan of an unfinished stream) belongs
+    to a request that was counted already, so it is neither counted nor blocked.
+    """
 
     def __init__(
         self,
@@ -356,7 +438,7 @@ class RateLimitEnforcer(Enforcer):
         self._limiter = RateLimiter(
             requests_per_minute, store=store, window_seconds=window_seconds
         )
-        self._scope_attr = scope_attr
+        self._scope_attr = _check_scope_attr(scope_attr)
         self._name = name
 
     @property
@@ -371,7 +453,8 @@ class RateLimitEnforcer(Enforcer):
         self, payload: Payload, signals: list[Signal], ctx: Context
     ) -> Decision:
         scope = getattr(ctx, self._scope_attr, None) or "default"
-        if not self._limiter.allow(scope):
+        already_counted = payload.metadata.get("part") or payload.metadata.get("partial")
+        if not already_counted and not self._limiter.allow(scope):
             return Decision(
                 Action.BLOCK,
                 payload,
@@ -381,6 +464,13 @@ class RateLimitEnforcer(Enforcer):
         if signals:
             return Decision(Action.WARN, payload, list(signals))
         return Decision.allow(payload)
+
+    async def adecide(
+        self, payload: Payload, signals: list[Signal], ctx: Context
+    ) -> Decision:
+        if isinstance(self._limiter.store, IN_MEMORY_STORES):
+            return self.decide(payload, signals, ctx)
+        return await asyncio.to_thread(self.decide, payload, signals, ctx)
 
 
 __all__ = [

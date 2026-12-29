@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import multiprocessing
+import sqlite3
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor, as_completed
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Iterator
 
@@ -13,6 +15,7 @@ import pytest
 from soweak import (
     BudgetExceededError,
     CostBudget,
+    CounterStore,
     InMemoryCounterStore,
     InMemoryWindowStore,
     RateLimiter,
@@ -293,3 +296,149 @@ def test_rate_limiter_concurrent_allow_count_is_correct(
         assert wins == limit
     finally:
         getattr(store_obj, "close", lambda: None)()
+
+
+# ---------------- opening a database another process holds ----------------
+
+
+def _locked_wal_connect(monkeypatch: pytest.MonkeyPatch, failures: int) -> list[str]:
+    """Make the WAL pragma fail like SQLite does while another process switches
+    the same file to WAL: at once, without waiting for the busy timeout."""
+    attempts: list[str] = []
+
+    class Connection(sqlite3.Connection):
+        def execute(self, sql, *args):  # type: ignore[no-untyped-def, override]
+            if "journal_mode" in sql:
+                attempts.append(sql)
+                if len(attempts) <= failures:
+                    raise sqlite3.OperationalError("database is locked")
+            return super().execute(sql, *args)
+
+    real_connect = sqlite3.connect
+    monkeypatch.setattr(
+        sqlite3, "connect", lambda *a, **kw: real_connect(*a, factory=Connection, **kw)
+    )
+    return attempts
+
+
+@pytest.mark.parametrize("store_cls", [SqliteCounterStore, SqliteWindowStore])
+def test_sqlite_open_retries_while_another_process_switches_to_wal(
+    store_cls, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    attempts = _locked_wal_connect(monkeypatch, failures=3)
+    with store_cls(tmp_path / "race.db"):
+        pass
+    assert len(attempts) == 4
+
+
+def test_sqlite_open_does_not_retry_other_errors(tmp_path: Path) -> None:
+    started = time.monotonic()
+    with pytest.raises(sqlite3.OperationalError, match="unable to open"):
+        SqliteCounterStore(tmp_path / "missing-dir" / "x.db")
+    assert time.monotonic() - started < 1.0
+
+
+# ---------------- prefix reset ----------------
+
+
+def test_counter_store_reset_prefix(counter_store) -> None:
+    counter_store.add("a:x", 1)
+    counter_store.add("a%:x", 2)
+    counter_store.add("A:x", 3)
+    counter_store.reset_prefix("a:")
+    assert counter_store.get("a:x") == 0
+    assert counter_store.get("a%:x") == 2
+    assert counter_store.get("A:x") == 3
+
+
+def test_counter_store_without_reset_prefix_falls_back_to_full_reset(caplog) -> None:
+    """Third-party stores written against the 3.11 interface keep working."""
+
+    class Legacy(CounterStore):
+        def __init__(self) -> None:
+            self.values: dict[str, float] = {"a:x": 1.0}
+
+        def add(self, key, delta, limit=None):
+            raise NotImplementedError
+
+        def get(self, key):
+            return self.values.get(key, 0.0)
+
+        def reset(self, key=None):
+            self.values.clear()
+
+    store = Legacy()
+    store.reset_prefix("a:")
+    assert store.values == {}
+    assert "reset_prefix" in caplog.text
+
+
+# ---------------- expired keys are pruned ----------------
+
+
+def _stored_keys(store) -> int:
+    if isinstance(store, InMemoryWindowStore):
+        return len(store._timestamps)
+    row = store._conn.execute("SELECT COUNT(*) FROM soweak_events").fetchone()
+    return int(row[0])
+
+
+def test_window_store_forgets_idle_keys(window_store) -> None:
+    for i in range(500):
+        window_store.record(f"user-{i}", 1_000.0, 60.0)
+    for i in range(500):
+        window_store.record("active", 5_000.0 + i, 60.0)
+    assert _stored_keys(window_store) < 100
+
+
+def test_window_store_pruning_honours_each_keys_own_window(window_store) -> None:
+    """A short-window limiter sharing the store must not drop events a
+    long-window limiter still needs."""
+    window_store.record("hourly", 1_000.0, 3_600.0)
+    for i in range(50):
+        window_store.record(f"minute-{i}", 1_200.0 + i, 60.0)
+    assert window_store.count("hourly", 1_300.0, 3_600.0) == 1
+
+
+def test_in_memory_window_store_prunes_a_bounded_number_per_call() -> None:
+    store = InMemoryWindowStore()
+    for i in range(1_000):
+        store.record(f"user-{i}", 1_000.0, 60.0)
+    store.record("active", 5_000.0, 60.0)
+    assert 900 < _stored_keys(store) < 1_001
+
+
+def test_sqlite_window_store_opens_a_database_from_an_older_release(tmp_path: Path) -> None:
+    path = tmp_path / "old.db"
+    old = sqlite3.connect(path)
+    old.execute("CREATE TABLE soweak_events (key TEXT NOT NULL, ts REAL NOT NULL)")
+    old.execute("INSERT INTO soweak_events(key, ts) VALUES('u', 1000.0)")
+    old.commit()
+    with SqliteWindowStore(path) as store:
+        assert store.record("u", 1_001.0, 60.0) == 2
+        # A process still running the older release writes two columns.
+        old.execute("INSERT INTO soweak_events(key, ts) VALUES('u', 1002.0)")
+        old.commit()
+        assert store.count("u", 1_003.0, 60.0) == 3
+    old.close()
+
+
+def test_in_memory_window_store_accepts_a_zero_window() -> None:
+    assert InMemoryWindowStore().record("u", 1_000.0, 0.0) == 1
+
+
+# ---------------- several processes sharing one file ----------------
+
+
+def _charge_from_another_process(path: str, attempts: int) -> int:
+    with SqliteCounterStore(path) as store:
+        return sum(store.add("k", 1, limit=100) is not None for _ in range(attempts))
+
+
+def test_sqlite_counter_limit_holds_across_processes(tmp_path: Path) -> None:
+    path = str(tmp_path / "shared.db")
+    with ProcessPoolExecutor(4, mp_context=multiprocessing.get_context("spawn")) as pool:
+        granted = list(pool.map(_charge_from_another_process, [path] * 4, [50] * 4))
+    assert sum(granted) == 100
+    with SqliteCounterStore(path) as store:
+        assert store.get("k") == 100

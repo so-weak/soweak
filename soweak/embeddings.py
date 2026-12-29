@@ -15,6 +15,7 @@ that turns a batch of strings into vectors. The bundled
 
 from __future__ import annotations
 
+import asyncio
 import math
 from typing import Any, Callable, Iterable, Iterator
 
@@ -73,7 +74,7 @@ def cosine_similarity(a: list[float], b: list[float]) -> float:
     dot = 0.0
     na = 0.0
     nb = 0.0
-    for x, y in zip(a, b):
+    for x, y in zip(a, b, strict=True):
         dot += x * y
         na += x * x
         nb += y * y
@@ -98,7 +99,12 @@ class EmbeddingGroundingDetector(Detector):
     sentence whose similarity is below threshold.
 
     Sentences shorter than ``min_sentence_tokens`` whitespace tokens are
-    skipped (too short to ground reliably).
+    skipped (too short to ground reliably). A streamed response is checked
+    once, when it is complete.
+
+    In an async pipeline the embedder runs in a worker thread, so that it
+    doesn't block the event loop: it must be safe to call from several threads
+    at once.
 
     Honest framing: high similarity ≠ truth. A plausible fabrication that
     paraphrases the source closely will pass. Treat low-similarity signals
@@ -140,7 +146,12 @@ class EmbeddingGroundingDetector(Detector):
     def inspect(self, payload: Payload, ctx: Context) -> Iterable[Signal]:
         return self._iter(payload, ctx)
 
+    async def ainspect(self, payload: Payload, ctx: Context) -> list[Signal]:
+        return await asyncio.to_thread(lambda: list(self.inspect(payload, ctx)))
+
     def _iter(self, payload: Payload, ctx: Context) -> Iterator[Signal]:
+        if payload.metadata.get("partial"):
+            return  # mid-stream: the text can start and end inside a sentence
         retrieval = gather_retrieval(ctx)
         if not retrieval:
             return
@@ -162,7 +173,7 @@ class EmbeddingGroundingDetector(Detector):
             )
         retrieval_vec = vectors[0]
         offset = 0
-        for (i, sentence), sent_vec in zip(eligible, vectors[1:]):
+        for (i, sentence), sent_vec in zip(eligible, vectors[1:], strict=True):
             sim = cosine_similarity(sent_vec, retrieval_vec)
             if sim >= self._threshold:
                 continue

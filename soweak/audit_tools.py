@@ -23,12 +23,15 @@ from __future__ import annotations
 import hashlib
 import importlib.metadata as md
 import json
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
-from soweak.core.policy import Policy
+from soweak.core.detector import Detector
+from soweak.core.policy import Policy, Rule
 from soweak.core.types import Boundary
+from soweak.enforcers import BlockEnforcer, LogOnlyEnforcer, RedactEnforcer, ThresholdEnforcer
 
 
 # ---------------------------------------------------------------------------
@@ -97,9 +100,14 @@ class InstalledPackage:
         return {"name": self.name, "version": self.version}
 
 
+def _normalized(name: str) -> str:
+    """The PEP 503 form of a package name, which is how pip compares names."""
+    return re.sub(r"[-_.]+", "-", name.strip()).lower()
+
+
 def list_python_packages() -> list[InstalledPackage]:
     """Enumerate installed Python distributions in the current interpreter."""
-    seen: dict[str, str] = {}
+    seen: dict[str, InstalledPackage] = {}
     for dist in md.distributions():
         # ``PackageMetadata`` exposes ``__getitem__`` (email.message-like).
         # Use item access for portability across stdlib versions.
@@ -112,10 +120,10 @@ def list_python_packages() -> list[InstalledPackage]:
             continue
         version = (dist.version or "").strip()
         # Distributions can be reported multiple times if installed in
-        # several site-packages dirs — last one wins, which mirrors what
-        # actually imports.
-        seen[name.lower()] = version
-    return [InstalledPackage(name=n, version=v) for n, v in sorted(seen.items())]
+        # several site-packages dirs. They come in ``sys.path`` order, so the
+        # first one is what actually imports.
+        seen.setdefault(_normalized(name), InstalledPackage(name.lower(), version))
+    return sorted(seen.values(), key=lambda p: p.name)
 
 
 def check_packages_against_blocklist(
@@ -124,13 +132,14 @@ def check_packages_against_blocklist(
 ) -> list[InstalledPackage]:
     """Return installed packages whose name is in ``blocklist``.
 
-    Comparison is case-insensitive. ``packages`` defaults to
+    Names are compared the way pip does (PEP 503): case and the choice of
+    ``-``, ``_`` or ``.`` don't matter. ``packages`` defaults to
     :func:`list_python_packages`. The framework ships an empty default
     blocklist — supply your own (e.g. from a vetted supply-chain feed).
     """
-    blocked = {b.lower() for b in (blocklist or ())}
+    blocked = {_normalized(b) for b in (blocklist or ())}
     pkgs = packages if packages is not None else list_python_packages()
-    return [p for p in pkgs if p.name.lower() in blocked]
+    return [p for p in pkgs if _normalized(p.name) in blocked]
 
 
 # ---------------------------------------------------------------------------
@@ -215,6 +224,28 @@ class LintIssue:
         return {"severity": self.severity, "message": self.message}
 
 
+def _can_act(rule: Rule) -> bool:
+    """False if the rule can never do more than allow or warn.
+
+    Matches the built-in classes exactly: a subclass, like any custom enforcer,
+    may decide differently.
+    """
+    enforcer = rule.enforcer
+    if type(enforcer) is LogOnlyEnforcer:
+        return False
+    if rule.detectors:
+        return True
+    if type(enforcer) is ThresholdEnforcer:  # with no signals the score is 0
+        return enforcer._block_at <= 0
+    return type(enforcer) not in (BlockEnforcer, RedactEnforcer)
+
+
+def _detector_kind(detector: Detector) -> str:
+    kind = type(detector).__name__
+    pack_name = getattr(getattr(detector, "pack", None), "name", None)
+    return f"{kind}[{pack_name}]" if pack_name else kind
+
+
 def lint_policy(policy: Policy) -> list[LintIssue]:
     """Static-check a :class:`Policy` for common misconfigurations.
 
@@ -238,16 +269,26 @@ def lint_policy(policy: Policy) -> list[LintIssue]:
             )
         )
 
+    if not any(_can_act(rule) for rule in policy.rules):
+        issues.append(
+            LintIssue(
+                "warning",
+                "no rule can block, redact, transform or require approval — "
+                "the policy only reports",
+            )
+        )
+
     for rule in policy.rules:
         if not rule.detectors:
+            effect = "enforcer runs unconditionally" if _can_act(rule) else "enforcer never acts"
             issues.append(
                 LintIssue(
                     "warning",
-                    f"rule {rule.name!r} at {rule.boundary.value} has no detectors — enforcer runs unconditionally",
+                    f"rule {rule.name!r} at {rule.boundary.value} has no detectors — {effect}",
                 )
             )
         # Same boundary + duplicate detector type can mask intent — warn.
-        types = [type(d).__name__ for d in rule.detectors]
+        types = [_detector_kind(d) for d in rule.detectors]
         dups = {t for t in types if types.count(t) > 1}
         if dups:
             issues.append(

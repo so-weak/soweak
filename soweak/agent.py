@@ -5,7 +5,7 @@ The framework couples three things to every tool call:
 1. **Scopes**: the tool requires certain capability scopes; the caller's
    :class:`Context` must grant them via ``ctx.metadata["granted_scopes"]``.
 2. **Approval**: optionally requires a human approval handler to return
-   ``True`` before the underlying function runs.
+   ``True`` before the underlying function runs. Any other value denies.
 3. **Rate limit**: an in-process per-(tool, user) token bucket capping
    invocations per 60-second window.
 
@@ -27,20 +27,26 @@ Example::
                   metadata={"granted_scopes": frozenset({"email:send"})})
     with authorize(ctx):
         send_email("user@example.com", "hi", "hi")
+
+``async def`` tools work the same way, and may use an ``async def`` handler.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextvars
+import copy
 import functools
+import inspect
+import sys
 import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Iterator, Protocol
+from typing import Any, Awaitable, Callable, Iterable, Iterator, Protocol
 
 from soweak.core.types import Context
-from soweak.storage import InMemoryWindowStore, WindowStore
+from soweak.storage import IN_MEMORY_STORES, InMemoryWindowStore, WindowStore
 
 
 # ---------------------------------------------------------------------------
@@ -55,7 +61,10 @@ class ApprovalRequired(PermissionError):
 
 @dataclass(frozen=True)
 class ToolCall:
-    """The intent record an approval handler receives before the tool runs."""
+    """The intent record an approval handler receives before the tool runs.
+
+    ``arguments`` is a copy: changing it doesn't change the call.
+    """
 
     tool: str
     arguments: dict[str, Any]
@@ -79,9 +88,12 @@ class ToolCallEvent:
 
 
 class ApprovalHandler(Protocol):
-    """Decide whether to approve a tool call awaiting human review."""
+    """Decide whether to approve a tool call awaiting human review.
 
-    def __call__(self, call: ToolCall) -> bool: ...
+    Only ``True`` approves. The handler may be ``async def`` if the tool is.
+    """
+
+    def __call__(self, call: ToolCall) -> bool | Awaitable[bool]: ...
 
 
 def _deny_all(call: ToolCall) -> bool:
@@ -110,8 +122,13 @@ GRANTED_SCOPES_KEY = "granted_scopes"
 def authorize(ctx: Context) -> Iterator[Context]:
     """Set the active :class:`Context` for guarded-tool calls inside this block.
 
-    Uses :mod:`contextvars`, so async tasks and threads spawned inside the
-    block inherit the context naturally.
+    Uses :mod:`contextvars`: asyncio tasks and :func:`asyncio.to_thread` calls
+    started inside the block inherit the context. Plain threads, thread pools
+    and ``loop.run_in_executor`` don't, so a guarded tool called there is
+    denied. Hand them the context explicitly::
+
+        with authorize(ctx):
+            pool.submit(contextvars.copy_context().run, send_email, to, subject)
     """
     token = _current_ctx.set(ctx)
     try:
@@ -171,8 +188,33 @@ class _ToolRateLimiter:
 # ---------------------------------------------------------------------------
 
 
+def _scope_set(scopes: str | Iterable[str]) -> frozenset[str]:
+    return frozenset([scopes] if isinstance(scopes, str) else scopes)
+
+
+def _snapshot(value: Any) -> Any:
+    """Copy ``value`` deeply, sharing only the leaves that can't be copied."""
+    try:
+        return copy.deepcopy(value)
+    except Exception:
+        if isinstance(value, dict):
+            return {k: _snapshot(v) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            items = [_snapshot(v) for v in value]
+            return items if isinstance(value, list) else tuple(items)
+        return value
+
+
+def _mark_coroutine_function(fn: Callable[..., Any]) -> None:
+    if sys.version_info >= (3, 12):
+        inspect.markcoroutinefunction(fn)
+    else:
+        # Recognised by asyncio.iscoroutinefunction; inspect has no hook before 3.12.
+        fn._is_coroutine = asyncio.coroutines._is_coroutine  # type: ignore[attr-defined]
+
+
 def guarded_tool(
-    scopes: Iterable[str] = (),
+    scopes: str | Iterable[str] = (),
     approval: str = "auto",
     rate_limit_per_minute: int | None = None,
     approval_handler: ApprovalHandler | None = None,
@@ -183,12 +225,14 @@ def guarded_tool(
     and human-in-the-loop approval.
 
     Parameters:
-      scopes: capability scopes the caller's context must grant.
+      scopes: capability scopes the caller's context must grant. A bare
+        string is one scope.
       approval: ``"auto"`` (default — no human check) or ``"human"``.
       rate_limit_per_minute: optional max invocations per (tool, user) per
         rolling 60 second window.
       approval_handler: callable invoked when ``approval="human"``. Must
-        return ``True`` to permit the call. Defaults to a deny-all handler.
+        return ``True`` to permit the call; any other value denies. May be
+        ``async def`` when the tool is. Defaults to a deny-all handler.
       rate_limit_store: optional :class:`~soweak.storage.WindowStore` backing
         the rate limiter. Defaults to in-process; supply a SQLite or Redis
         store to share state across replicas.
@@ -198,9 +242,13 @@ def guarded_tool(
       PermissionError: when the active context lacks required scopes, is
         absent, or the rate limit is exceeded.
       ApprovalRequired: when ``approval="human"`` and the handler returns
-        false.
+        anything but ``True``.
+      TypeError: when a tool that isn't async has an async approval handler.
+
+    Async tools use the context active when they are called, and raise these
+    errors when awaited.
     """
-    required = frozenset(scopes)
+    required = _scope_set(scopes)
     if approval not in ("auto", "human"):
         raise ValueError("approval must be 'auto' or 'human'")
     limiter = (
@@ -215,48 +263,104 @@ def guarded_tool(
     handler: ApprovalHandler = approval_handler or _deny_all
 
     def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
-        @functools.wraps(fn)
-        def wrapper(*args: Any, **kwargs: Any) -> Any:
-            ctx = current_context()
+        def audit(ctx: Context | None, args: Any, kwargs: Any, decision: str, reason: str) -> None:
+            _emit(ctx, fn, args, kwargs, decision, required, reason)
+
+        def check_scopes(ctx: Context | None, args: Any, kwargs: Any) -> Context:
             if ctx is None:
-                _emit(None, fn, args, kwargs, "denied_scope", required, "no active context")
                 raise PermissionError(
                     f"tool {fn.__name__} called outside an authorize() block"
                 )
-
-            granted = frozenset(ctx.metadata.get(GRANTED_SCOPES_KEY, frozenset()))
-            missing = required - granted
+            missing = required - _scope_set(ctx.metadata.get(GRANTED_SCOPES_KEY, ()))
             if missing:
-                reason = f"missing scopes: {sorted(missing)}"
-                _emit(ctx, fn, args, kwargs, "denied_scope", required, reason)
+                audit(ctx, args, kwargs, "denied_scope", f"missing scopes: {sorted(missing)}")
                 raise PermissionError(
                     f"tool {fn.__name__} requires {sorted(required)}; missing {sorted(missing)}"
                 )
+            return ctx
 
-            if limiter is not None:
+        def check_rate(allowed: bool, ctx: Context, args: Any, kwargs: Any) -> None:
+            if limiter is not None and not allowed:
                 user = ctx.user_id or "anonymous"
-                if not limiter.allow(fn.__name__, user):
-                    reason = f"rate limit {limiter.limit}/min exceeded for user={user}"
-                    _emit(ctx, fn, args, kwargs, "denied_rate", required, reason)
-                    raise PermissionError(reason)
+                reason = f"rate limit {limiter.limit}/min exceeded for user={user}"
+                audit(ctx, args, kwargs, "denied_rate", reason)
+                raise PermissionError(reason)
 
-            if approval == "human":
-                call = ToolCall(
+        def ask(ctx: Context, args: Any, kwargs: Any) -> Any:
+            return handler(
+                ToolCall(
                     tool=fn.__name__,
-                    arguments={"args": args, "kwargs": kwargs},
+                    arguments=_snapshot({"args": args, "kwargs": kwargs}),
                     scopes=tuple(sorted(required)),
                     user_id=ctx.user_id,
                     tenant_id=ctx.tenant_id,
                 )
-                if not handler(call):
-                    _emit(ctx, fn, args, kwargs, "denied_approval", required, "approval rejected")
-                    raise ApprovalRequired(
-                        f"tool {fn.__name__} requires human approval"
-                    )
+            )
 
-            _emit(ctx, fn, args, kwargs, "allowed", required, "")
+        def check_verdict(verdict: Any, ctx: Context, args: Any, kwargs: Any) -> None:
+            # Identity, not truthiness: "no" and un-awaited coroutines are truthy.
+            if verdict is not True:
+                audit(ctx, args, kwargs, "denied_approval", "approval rejected")
+                raise ApprovalRequired(f"tool {fn.__name__} requires human approval")
+
+        def handler_failed(e: BaseException, ctx: Context, args: Any, kwargs: Any) -> None:
+            audit(ctx, args, kwargs, "denied_approval", f"handler raised {type(e).__name__}")
+
+        async def run_async(ctx: Context | None, args: Any, kwargs: Any) -> Any:
+            ctx = check_scopes(ctx, args, kwargs)
+            if limiter is not None:
+                user = ctx.user_id or "anonymous"
+                if isinstance(limiter.store, IN_MEMORY_STORES):
+                    allowed = limiter.allow(fn.__name__, user)
+                else:
+                    allowed = await asyncio.to_thread(limiter.allow, fn.__name__, user)
+                check_rate(allowed, ctx, args, kwargs)
+            if approval == "human":
+                try:
+                    verdict = ask(ctx, args, kwargs)
+                    if inspect.isawaitable(verdict):
+                        verdict = await verdict
+                except BaseException as e:
+                    handler_failed(e, ctx, args, kwargs)
+                    raise
+                check_verdict(verdict, ctx, args, kwargs)
+            audit(ctx, args, kwargs, "allowed", "")
+            with authorize(ctx):
+                return await fn(*args, **kwargs)
+
+        def run_sync(ctx: Context | None, args: Any, kwargs: Any) -> Any:
+            ctx = check_scopes(ctx, args, kwargs)
+            if limiter is not None:
+                user = ctx.user_id or "anonymous"
+                check_rate(limiter.allow(fn.__name__, user), ctx, args, kwargs)
+            if approval == "human":
+                try:
+                    verdict = ask(ctx, args, kwargs)
+                    if inspect.isawaitable(verdict):
+                        if inspect.iscoroutine(verdict):
+                            verdict.close()
+                        raise TypeError(
+                            f"tool {fn.__name__} is not async, so its approval_handler can't be: "
+                            "the approval would never be awaited"
+                        )
+                except BaseException as e:
+                    handler_failed(e, ctx, args, kwargs)
+                    raise
+                check_verdict(verdict, ctx, args, kwargs)
+            audit(ctx, args, kwargs, "allowed", "")
             return fn(*args, **kwargs)
 
+        is_async = inspect.iscoroutinefunction(fn)
+        run = run_async if is_async else run_sync
+
+        # Not ``async def`` for async tools: its body would only start at the
+        # first await, too late to see the context the tool was called in.
+        @functools.wraps(fn)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            return run(current_context(), args, kwargs)
+
+        if is_async:
+            _mark_coroutine_function(wrapper)
         wrapper.__soweak_guarded__ = True  # type: ignore[attr-defined]
         wrapper.__soweak_scopes__ = required  # type: ignore[attr-defined]
         return wrapper
