@@ -88,7 +88,9 @@ def _signal_to_dict(s: Signal, record_matched_text: bool = True) -> dict[str, An
         for text in iter_strings(details)
         if len(text) >= 4 and (text in s.matched_text or s.matched_text in text)
     }
-    secrets = sorted({s.matched_text, *copies}, key=len, reverse=True)
+    # What an encoded match says looks nothing like the match itself.
+    copies.update(iter_strings(details.get("decoded")))
+    secrets = sorted({s.matched_text, *copies} - {""}, key=len, reverse=True)
 
     def withhold(text: str) -> str:
         for secret in secrets:

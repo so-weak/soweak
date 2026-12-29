@@ -404,6 +404,19 @@ def _limited() -> Pipeline:
     )
 
 
+def test_a_long_chat_counts_as_one_request_against_the_rate_limit() -> None:
+    policy = PolicyBuilder().on_input().enforce(RateLimitEnforcer(requests_per_minute=2)).build()
+    client = _openai(Wire(_chat()), Pipeline(policy), context=Context(user_id="alice"))
+    chat = [
+        {"role": role, "content": f"message {i}"}
+        for i, role in enumerate(["user", "assistant"] * 5 + ["user"])
+    ]
+    for _ in range(2):
+        client.chat.completions.create(model="m", messages=chat)
+    with pytest.raises(SecurityError):
+        client.chat.completions.create(model="m", messages=chat)
+
+
 @pytest.mark.parametrize("how", ["constructor", "callable", "per_call", "authorize"])
 def test_user_limits_work_through_the_adapter(how: str) -> None:
     alice = Context(user_id="alice")

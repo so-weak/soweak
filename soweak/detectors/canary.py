@@ -81,13 +81,17 @@ class CanaryDetector(Detector):
         if not text:
             return
         for hit in ScanText(text, undo_disguises=True).finditer(self._regex):
+            metadata = {"attack_type": "system_prompt_leak"}
+            if hit.encoding:
+                metadata.update(encoding=hit.encoding, decoded=hit.text)
             yield Signal(
                 detector=self._name,
                 category=OwaspCategory.LLM07_SYSTEM_PROMPT_LEAKAGE,
                 severity=self._severity,
                 confidence=1.0,
-                message=f"Canary token leaked in output: {hit.text!r}",
+                # Without the token: messages end up in logs.
+                message="Canary token leaked in output",
                 span=hit.span,
                 matched_text=text[slice(*hit.span)],
-                metadata={"attack_type": "system_prompt_leak"},
+                metadata=metadata,
             )
