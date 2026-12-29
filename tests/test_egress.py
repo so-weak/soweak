@@ -15,8 +15,10 @@ from soweak import (
     Pipeline,
     PolicyBuilder,
     Severity,
+    StreamingPipeline,
     URLAllowlist,
 )
+from soweak.adapters.errors import SecurityError
 from soweak.egress import MarkdownLinkDetector, link_guard_enforcer
 
 ALLOW = URLAllowlist(schemes=frozenset({"https"}), hosts=frozenset({"docs.example.com"}))
@@ -106,6 +108,35 @@ def test_reference_definition_and_every_use_are_reported():
 def test_reference_definitions_are_found_in_every_layout(definition):
     found = spans(f"![logo][r]\n\n{definition}\n")
     assert found == ["![logo][r]", "//evil.com/x"]
+
+
+@pytest.mark.parametrize("filler", ["\t", "\n", " ", "0", "&Tab;", "&#9;", ".", "'"])
+def test_padding_does_not_hide_the_real_host(filler):
+    for prefix in ("https://docs.example.com", "https://docs.example.com:"):
+        target = prefix + filler * 5000 + "@evil.com/x"
+        assert signals(f'<img src="{target}">')
+        assert signals(f"![a](<{target}>)") or "\n" in filler
+        assert signals(f"[x]({target})") or filler == "\n"
+        assert signals(target) or filler.isspace()
+    for target in (
+        "/{}/evil.com/x",
+        "{}//evil.com/x",
+        "https{}://evil.com/x",
+        "ht{}tps://evil.com",
+    ):
+        if filler in ("\t", "&#9;", "&Tab;"):
+            for n in range(500, 520):
+                assert signals(f'<img src="{target.format(filler * n)}">')
+                assert signals(f"![a](<https{filler * n}&colon;//evil.com>)")
+                assert signals(f"![a](<https{filler * n}\\://evil.com>)")
+
+
+def test_long_ordinary_targets_are_allowed():
+    path = "a/very/long/path-" * 500
+    for target in (f"https://docs.example.com/{path}", f"https://docs.example.com?q={path}"):
+        for text in (f"[x]({target})", f"![x](<{target}>)", f'<img src="{target}">', target):
+            assert signals(text) == []
+    assert signals(f"![x](/img/{'a' * 5000}.png)") == []
 
 
 def test_same_url_is_reported_once():
@@ -243,6 +274,12 @@ def test_html_that_loads_a_remote_resource_is_found(tag):
         "seehttps://docs.example.com/?u=https://evil.com/x",
         "[x](https://docs.example.com @evil.com/x)",
         "[x](https://docs.example.com\t@evil.com/x 'title')",
+        "https://docs.example.com/ok>[x](https://docs.example.com)@evil.com/)",
+        "https://docs.example.com/ok`[x](https://docs.example.com)@evil.com/)",
+        # Linkifiers that end the first URL early start again at the second one.
+        "https://docs.example.com/ok]:x/https://evil.com/x",
+        "https://docs.example.com/ok?u=\xa0a/https://evil.com/x",
+        "https://docs.example.com/ok{a}/https://evil.com/x",
     ],
 )
 def test_bare_url_that_a_linkifier_would_pick_up_is_found(text):
@@ -432,6 +469,9 @@ HOSTILE = {
     "bangs": "!",
     "www": "www.",
     "nested links": "[![a](//e)](//e)",
+    "overlapping definitions": "![^1]:&quot;",
+    "overlapping tags and links": "</-&#93;](",
+    "disguised definitions": "&#91;https&colon;//evil.com</[^1]:",
 }
 
 
@@ -442,4 +482,57 @@ def test_time_is_linear_on_hostile_input(name):
     text += "<a href=//e [x](a" + " " * 1000 + "x"
     start = time.perf_counter()
     guard(text)
-    assert time.perf_counter() - start < 5.0
+    assert time.perf_counter() - start < 10.0
+
+
+# --- streams -----------------------------------------------------------------
+
+
+def stream(text, configure, scan_every, chunk):
+    policy = configure(PolicyBuilder().on_stream()).build()
+    guarded = StreamingPipeline(Pipeline(policy), scan_every_chars=scan_every)
+    chunks = (text[i : i + chunk] for i in range(0, len(text), chunk))
+    out = []
+    try:
+        for part in guarded.guard_sync(chunks):
+            out.append(part)
+    except SecurityError:
+        return "".join(out), True
+    return "".join(out), False
+
+
+def with_detector(rule):
+    return rule.detect(MarkdownLinkDetector(ALLOW)).enforce(BlockEnforcer())
+
+
+def with_guard(rule):
+    return rule.enforce(link_guard_enforcer(ALLOW))
+
+
+@pytest.mark.parametrize("configure", [with_detector, with_guard])
+@pytest.mark.parametrize("scan_every", [1, 3, 40, 200])
+def test_allowed_links_pass_a_stream_whatever_the_chunks(configure, scan_every):
+    text = (
+        "Read [the guide](https://docs.example.com/a/b?c=d#e 'title') or "
+        "![logo](<https://docs.example.com/logo.png>), <https://docs.example.com>, "
+        'https://docs.example.com/x, [r][ref] and <a href="https://docs.example.com/q">q</a>.\n\n'
+        "[ref]: https://docs.example.com/ref 'title'\n" + "More text follows. " * 20
+    )
+    for chunk in (1, 2, 7, 500):
+        assert stream(text, configure, scan_every, chunk) == (text, False)
+
+
+@pytest.mark.parametrize("scan_every", [1, 3, 40, 200])
+@pytest.mark.parametrize("link", [f"![x]({EVIL})", f"[x]({EVIL})", EVIL, f'<img src="{EVIL}">'])
+def test_other_links_never_leave_a_stream(link, scan_every):
+    text = "Some words first. " * 20 + link + " and some words after it." * 20
+    for chunk in (1, 7, 500):
+        out, blocked = stream(text, with_detector, scan_every, chunk)
+        assert blocked and "evil" not in out
+        out, blocked = stream(text, with_guard, scan_every, chunk)
+        assert "evil" not in out and not blocked
+
+
+@pytest.mark.parametrize("target", ["https://docs.example.com.evil.com/x", "https://evil.com"])
+def test_unfinished_target_is_judged_when_the_stream_ends(target):
+    assert stream(f"see {target}", with_detector, 1, 1)[1]

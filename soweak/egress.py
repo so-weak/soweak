@@ -32,9 +32,12 @@ What this does not do:
 * It is not an HTML sanitizer. It looks at the attributes that load or open a
   URL; scripts and CSS escapes are not interpreted. If the output is rendered
   as raw HTML, use :func:`~soweak.output.sanitize_html` as well.
-* Text that is no link in Markdown is left alone: bare e-mail addresses, and
-  domains without ``http://`` or ``www.``, which some chat clients still turn
-  into links.
+* Text that is no link in Markdown is left alone, though some chat clients turn
+  it into one: bare e-mail addresses, and domains without ``http://`` or
+  ``www.``, such as ``evil.com/x`` or ``//evil.com``.
+* Between a missed link and a removed one it chooses the second, so an unusual
+  but harmless text can lose a URL: a URL in an example, or ``[key]: //host``
+  in a log.
 """
 
 from __future__ import annotations
@@ -46,6 +49,7 @@ from bisect import bisect_right
 from collections import Counter
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from functools import lru_cache
 
 from soweak.core.detector import Detector, Signal
 from soweak.core.types import Boundary, Context, OwaspCategory, Payload, Severity
@@ -90,12 +94,22 @@ _C0_AND_SPACE = "".join(map(chr, range(33)))
 _RELATIVE = re.compile(r"/?[\w+.\-]*[^\w+.\-:/\\&\s\x00-\x1f]")
 #: A target is judged by its beginning, so that many overlapping targets stay
 #: cheap. If this much text doesn't settle where it points, it is refused.
-_HEAD = 2048
+_HEAD = 512
+#: Half an escape or character reference at the end of that beginning.
+_PARTIAL = re.compile(r"(?:\\|&[^\s;&]*)\Z")
+#: After this no scheme and no host can follow.
+_SETTLED = re.compile(r"/[^/]|[\w+.\-]+[^\w+.\-]|[^\w+.\-/]")
 
 
 def _decode(match: re.Match[str]) -> str:
     """The character behind one backslash escape or HTML character reference."""
     ref = match.group()
+    # Leading zeros can make one as long as the text: don't keep those.
+    return _character(ref) if len(ref) <= 40 else _character.__wrapped__(ref)
+
+
+@lru_cache(maxsize=1024)
+def _character(ref: str) -> str:
     if ref[0] == "\\":
         return ref[1]
     if ref[1] == "#":
@@ -114,6 +128,8 @@ def _allowed(
         return True
     head = text[start : min(end, start + _HEAD)]
     cut = end - start > _HEAD
+    if cut:
+        head = _PARTIAL.sub("", head)
     readings = {_ENTITIES.sub(_decode, head)}
     if markdown:
         readings |= {head, _ENTITIES_AND_ESCAPES.sub(_decode, head)}
@@ -129,12 +145,15 @@ def _reading_allowed(url: str, allowlist: URLAllowlist, cut: bool) -> bool:
     rest = url[scheme.end() :] if scheme else url
     rest = rest.replace("\\", "/")
     if not scheme and not rest.startswith("//"):
-        return not cut or bool(_RELATIVE.match(rest))
+        return not cut or _SETTLED.match(rest) is not None
     rest = rest.lstrip("/")
     if not rest and not scheme:
-        return cut is False
+        return not cut
+    authority, *path = re.split(r"[/?#]", rest, maxsplit=1)
+    if cut and not path:
+        return False  # "https://ok.com", a lot of padding, "@evil.com"
     # An odd character in the host is where URL parsers start to disagree.
-    if not _AUTHORITY.fullmatch(re.split(r"[/?#]", rest, maxsplit=1)[0]):
+    if not _AUTHORITY.fullmatch(authority):
         return False
     schemes = (scheme.group(1),) if scheme else ("https", "http")
     return any(_is_safe(allowlist, f"{s}://{rest}") for s in schemes)
@@ -235,14 +254,18 @@ _BARE = re.compile(
     r"|(?<![^\W_])www\.(?=\w)",
     re.IGNORECASE,
 )
-_BARE_AUTHORITY = re.compile(r"[^ \t\r\n\f\v/?#\\]{0,1024}")
+_BARE_AUTHORITY = re.compile(rf"[^ \t\r\n\f\v/?#\\]{{0,{_HEAD}}}")
 _BARE_HOST = re.compile(r"([\w\-]+(?:\.[\w\-]+)*|\[[0-9a-fA-F:.]+\])(:\d+)?")
 _BARE_STOP = re.compile(r"[ \t\r\n\f\v<>\"`|]")
+#: Not every linkifier stops at quotes and ">".
+_LAST_BARE_STOP = re.compile(r"[ \t\r\n\f\v<]")
 _BARE_DELIMITER = re.compile(r"[ \t\r\n\f\v<>\"`|()\[\]]")
 #: Linkifiers skip a URL that starts in the middle of a word.
 _WORD = re.compile(r"[\w+.\-\\]")
 #: After these, a second URL is still part of the first ("?next=https://...").
 _INSIDE_URL = re.compile(r"[A-Za-z0-9_=/&?#:%+\-.~@$!,;]")
+#: At any other character some linkifier ends the first URL.
+_OUTSIDE_URL = re.compile(r"[^A-Za-z0-9_=/&?#:%+\-.~@$!,;]")
 
 
 class _Scanner:
@@ -361,7 +384,10 @@ class _Scanner:
                 links.add(inline.close)
             ok = _allowed(text, start, end, self.allowlist)
             if ok and not closing:
-                spaced = text[start : min(paren.after(end), start + _HEAD)]
+                limit = paren.after(end)
+                spaced = text[start : min(limit, start + _HEAD)]
+                if limit > start + _HEAD:
+                    spaced += "@"  # it may still come
                 if "@" in spaced or "&" in spaced:
                     spaced = _ENTITIES_AND_ESCAPES.sub(_decode, spaced)
                     ok = not _SPACED_USERINFO.match(spaced)
@@ -511,8 +537,8 @@ class _Scanner:
         """
         view, offsets = _resolved(self.text)
         good, bad = _Cover(self._good), _Cover(self._bad)
-        stop = _Next(_BARE_STOP, view)
-        run_end = 0  # where a linkifier would end the last URL
+        stop, outside = _Next(_LAST_BARE_STOP, view), _Next(_OUTSIDE_URL, view)
+        run_end = 0  # the last URL may reach this far
         for match in _BARE.finditer(view):
             at = match.start()
             start = offsets[at] if offsets else at
@@ -543,7 +569,7 @@ class _Scanner:
                 self._add(start, end, "url", False, [(start, end, LINK_REMOVED)])
                 continue
             if view[host_end : host_end + 1] in ("/", "?", "#") and not _WORD.match(before):
-                host_end = stop.after(at)
+                host_end = outside.after(host_end)
             good.add(start, offsets[host_end] if offsets else host_end)
 
     def _bare_host(self, view: str, at: int, scheme: str | None) -> int | None:
@@ -551,7 +577,7 @@ class _Scanner:
         found = _BARE_AUTHORITY.match(view, at)
         authority = found.group() if found else ""
         match = _BARE_HOST.match(authority)
-        if match is None:
+        if match is None or len(authority) == _HEAD:
             return None
         host, port = match.group(1), match.group(2) or ""
         if not port:
@@ -707,6 +733,16 @@ def _tags(text: str) -> tuple[list[_Tag], int]:
     return tags, broken
 
 
+#: The beginning of a URL whose host may not be complete yet. No longer than what
+#: a guarded stream keeps back by default, so none of it has been shown.
+_UNFINISHED = re.compile(r"(?:[A-Za-z][A-Za-z0-9+.\-]{0,31}:)?[/\\]{0,2}[\w.\-:\[\]]{0,100}\Z")
+
+
+def _without_unfinished(text: str) -> str:
+    match = _UNFINISHED.search(text, max(0, len(text) - 140))
+    return text[: match.start()] if match else text
+
+
 def _find(text: str, allowlist: URLAllowlist, images_only: bool) -> list[_Finding]:
     findings = _Scanner(text, allowlist).findings
     return [f for f in findings if f.loads] if images_only else findings
@@ -781,6 +817,9 @@ class MarkdownLinkDetector(Detector):
     With ``images_only=True`` only targets that a renderer fetches by itself
     are reported: images, and HTML such as ``<iframe src>``. Links that leak on
     a click are then left to you.
+
+    In the middle of a stream, a URL at the very end is judged once its host is
+    complete.
     """
 
     def __init__(
@@ -806,14 +845,17 @@ class MarkdownLinkDetector(Detector):
         return (Boundary.OUTPUT, Boundary.STREAM)
 
     def inspect(self, payload: Payload, ctx: Context) -> Iterable[Signal]:
-        for finding in _find(payload.text, self._allowlist, self._images_only):
+        text = payload.text
+        if payload.metadata.get("partial"):  # "https://docs.exa" may still become an allowed URL
+            text = _without_unfinished(text)
+        for finding in _find(text, self._allowlist, self._images_only):
             yield Signal(
                 detector=self._name,
                 category=self.category,
                 severity=Severity.HIGH,
                 message=f"{finding.kind} target is not on the allowlist",
                 span=(finding.start, finding.end),
-                matched_text=payload.text[finding.start : finding.end],
+                matched_text=text[finding.start : finding.end],
                 metadata={"kind": finding.kind},
             )
 
