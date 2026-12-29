@@ -9,9 +9,14 @@ import pytest
 
 from soweak import (
     BlockEnforcer,
+    LogOnlyEnforcer,
     Policy,
     PolicyBuilder,
+    RateLimitEnforcer,
+    RedactEnforcer,
     Severity,
+    ThresholdEnforcer,
+    TransformEnforcer,
 )
 from soweak.audit_tools import (
     Canary,
@@ -228,3 +233,91 @@ def test_lint_clean_policy_has_no_issues():
     )
     issues = lint_policy(p)
     assert issues == []
+
+
+# ---------------- package names and shadowed installs ----------------
+
+
+@pytest.mark.parametrize("listed", ["evil_lib", "Evil.Lib", " evil--lib "])
+def test_blocklist_names_are_compared_the_way_pip_does(listed: str):
+    """PEP 503: runs of ``-``, ``_`` and ``.`` are the same separator."""
+    fake = [InstalledPackage("Evil-Lib", "1.0.0"), InstalledPackage("evillib", "1.0.0")]
+    assert check_packages_against_blocklist([listed], fake) == [fake[0]]
+
+
+def test_the_version_that_would_be_imported_is_listed(tmp_path: Path, monkeypatch):
+    for directory, name, version in (("a", "shadowed_xyz", "1.0"), ("b", "Shadowed-Xyz", "2.0")):
+        info = tmp_path / directory / f"shadowed_xyz-{version}.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text(f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n")
+    monkeypatch.syspath_prepend(str(tmp_path / "b"))
+    monkeypatch.syspath_prepend(str(tmp_path / "a"))  # first on sys.path: this one is imported
+    found = [p for p in list_python_packages() if p.name.startswith("shadowed")]
+    assert found == [InstalledPackage("shadowed_xyz", "1.0")]
+
+
+# ---------------- lint: policies that only report ----------------
+
+
+def _lint(rule_detectors, enforcer) -> list[str]:
+    builder = PolicyBuilder()
+    builder.on_input("in").detect(*rule_detectors).enforce(enforcer)
+    builder.on_output("out").detect(*rule_detectors).enforce(enforcer)
+    return [i.message for i in lint_policy(builder.build())]
+
+
+@pytest.mark.parametrize(
+    ("detectors", "enforcer"),
+    [
+        ([prompt_injection_detector()], LogOnlyEnforcer()),
+        ([], BlockEnforcer()),
+        ([], RedactEnforcer()),
+        ([], ThresholdEnforcer()),
+    ],
+)
+def test_lint_warns_when_no_rule_can_act(detectors, enforcer):
+    assert any("only reports" in m for m in _lint(detectors, enforcer))
+
+
+@pytest.mark.parametrize(
+    ("detectors", "enforcer"),
+    [
+        ([prompt_injection_detector()], RedactEnforcer()),
+        ([], ThresholdEnforcer(block_at=0, warn_at=0)),
+        ([], TransformEnforcer(str.strip)),
+        ([], RateLimitEnforcer(10)),
+    ],
+)
+def test_lint_accepts_policies_that_can_act(detectors, enforcer):
+    assert not any("only reports" in m for m in _lint(detectors, enforcer))
+
+
+def test_lint_assumes_a_custom_enforcer_can_act():
+    class Paging(LogOnlyEnforcer):
+        """Subclasses may override decide()."""
+
+    assert not any("only reports" in m for m in _lint([], Paging()))
+
+
+def test_lint_one_acting_rule_is_enough():
+    policy = (
+        PolicyBuilder()
+        .on_input()
+        .detect(prompt_injection_detector())
+        .enforce(BlockEnforcer())
+        .on_output()
+        .detect(input_dlp_detector())
+        .enforce(LogOnlyEnforcer())
+        .build()
+    )
+    assert lint_policy(policy) == []
+
+
+def test_lint_allows_pattern_detectors_with_different_packs():
+    messages = _lint([prompt_injection_detector(), input_dlp_detector()], BlockEnforcer())
+    assert messages == []
+
+
+def test_lint_names_the_duplicated_pack():
+    messages = _lint([input_dlp_detector(), input_dlp_detector()], BlockEnforcer())
+    assert any("duplicate" in m and "PatternMatchDetector" in m and "dlp" in m for m in messages)
