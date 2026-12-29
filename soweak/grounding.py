@@ -63,8 +63,8 @@ class CitationRequiredDetector(Detector):
 
     def inspect(self, payload: Payload, ctx: Context) -> Iterable[Signal]:
         text = payload.text
-        if len(text) < self._min_chars:
-            return
+        if len(text) < self._min_chars or payload.metadata.get("partial"):
+            return  # too short, or mid-stream: the citation may still arrive
         if self._regex.search(text):
             return
         yield Signal(

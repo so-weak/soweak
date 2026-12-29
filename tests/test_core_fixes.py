@@ -296,3 +296,84 @@ def test_jsonl_audit_withholds_secrets_by_default(tmp_path: Path) -> None:
 
 def test_jsonl_audit_can_opt_in_to_matched_text(tmp_path: Path) -> None:
     assert SECRET in _audited_line(tmp_path, record_matched_text=True)
+
+
+# ---------------------------------------------------------------------------
+# Streaming cost and lifecycle
+# ---------------------------------------------------------------------------
+
+
+class _CountingDetector(Detector):
+    def __init__(self) -> None:
+        self.scanned = 0
+        self.partial: list[bool] = []
+        self.last = ""
+
+    @property
+    def name(self) -> str:
+        return "counting"
+
+    @property
+    def category(self) -> OwaspCategory:
+        return OwaspCategory.LLM02_SENSITIVE_INFO
+
+    def inspect(self, payload: Payload, ctx: Context) -> list[Signal]:
+        self.scanned += len(payload.text)
+        self.partial.append(bool(payload.metadata.get("partial")))
+        self.last = payload.text
+        return []
+
+
+def test_long_streams_are_not_rescanned_from_the_start() -> None:
+    detector = _CountingDetector()
+    pipeline = Pipeline(
+        PolicyBuilder()
+        .on_stream()
+        .detect(detector, input_dlp_detector())
+        .enforce(RedactEnforcer(min_severity=Severity.HIGH))
+        .build()
+    )
+    text = f"key {SECRET} then " + "lorem ipsum dolor " * 5000
+    out = "".join(StreamingPipeline(pipeline).guard_sync(text[i : i + 50] for i in range(0, len(text), 50)))
+    assert out == text.replace(SECRET, "[REDACTED]")
+    assert detector.scanned < 40 * len(text)  # rescanning everything would be ~225x
+    assert detector.last == text  # the closing scan still sees the complete output
+
+
+def test_intermediate_stream_scans_are_marked_partial() -> None:
+    detector = _CountingDetector()
+    pipeline = Pipeline(PolicyBuilder().on_stream().detect(detector).enforce(BlockEnforcer()).build())
+    list(StreamingPipeline(pipeline, scan_every_chars=3).guard_sync(iter(["abc", "def", "g"])))
+    assert detector.partial == [True, True, False]
+
+
+def test_citation_check_waits_for_the_complete_stream() -> None:
+    from soweak import CitationRequiredDetector
+
+    pipeline = Pipeline(
+        PolicyBuilder()
+        .on_output()
+        .detect(CitationRequiredDetector(min_chars=50))
+        .enforce(BlockEnforcer(min_severity=Severity.MEDIUM))
+        .build()
+    )
+    text = "a claim about something " * 20 + "[1]"
+    stream = StreamingPipeline(pipeline, scan_every_chars=20)
+    assert "".join(stream.guard_sync(iter([text[:300], text[300:]]))) == text
+
+
+async def test_source_stream_is_closed_on_block() -> None:
+    closed: list[str] = []
+
+    async def source() -> AsyncIterator[str]:
+        try:
+            yield CANARY
+            yield "never read"
+        finally:
+            closed.append("closed")
+
+    stream = StreamingPipeline(_output_canary(), scan_every_chars=1).guard(source())
+    with pytest.raises(SecurityError):
+        async for _ in stream:
+            pass
+    assert closed == ["closed"]

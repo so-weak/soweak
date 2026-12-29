@@ -312,24 +312,36 @@ def _doc_text(doc: Any) -> str:
 # ---------------------------------------------------------------------------
 
 
+#: Already-released characters an intermediate stream scan looks back over.
+_STREAM_CONTEXT = 2000
+
+
 class _StreamBuffer:
-    """Tracks what a guarded stream has received, scanned and released."""
+    """Tracks what a guarded stream has received, scanned and released.
+
+    Intermediate scans cover a trailing window, so the cost of a long stream
+    stays linear. The closing scan covers the complete text.
+    """
 
     def __init__(self, scan_every: int, holdback: int) -> None:
         self._scan_every = scan_every
         self._holdback = holdback
-        self._raw = ""
-        self._scanned = 0
-        self._released = ""
+        self._received: list[str] = []
+        self._sent: list[str] = []
+        self._window = ""  # trailing part of the received text
+        self._window_sent = ""  # what has been released of the scanned window
+        self._unscanned = 0
 
     def add(self, chunk: str) -> str | None:
         """Buffer ``chunk``; return the text to scan if a scan is now due."""
-        self._raw += chunk
-        return self._raw if len(self._raw) - self._scanned >= self._scan_every else None
+        self._received.append(chunk)
+        self._window += chunk
+        self._unscanned += len(chunk)
+        return self._window if self._unscanned >= self._scan_every else None
 
-    def pending(self) -> str | None:
-        """The text for the final scan, or None if the stream was empty."""
-        return self._raw or None
+    def complete(self) -> str:
+        """Everything received, for the closing scan."""
+        return "".join(self._received)
 
     def accept(self, decision: Decision, final: bool = False) -> str:
         """Return the newly releasable text, or raise if the stream must stop."""
@@ -337,9 +349,9 @@ class _StreamBuffer:
 
         if not decision.allowed:
             raise SecurityError(decision)
-        self._scanned = len(self._raw)
         text = decision.payload.text
-        if not text.startswith(self._released):
+        sent = "".join(self._sent) if final else self._window_sent
+        if not text.startswith(sent):
             # The policy rewrote text the consumer already has; it can't be
             # taken back, so stop rather than pretend it was redacted.
             raise SecurityError(
@@ -350,10 +362,25 @@ class _StreamBuffer:
                     "increase holdback_chars",
                 )
             )
-        end = len(text) if final else max(len(self._released), len(text) - self._holdback)
-        out = text[len(self._released) : end]
-        self._released = text[:end]
+        end = len(text) if final else max(len(sent), len(text) - self._holdback)
+        out = text[len(sent) : end]
+        self._sent.append(out)
+        if not final:
+            self._window_sent = text[:end]
+            self._unscanned = 0
+            self._trim(text, held=len(text) - end)
         return out
+
+    def _trim(self, text: str, held: int) -> None:
+        """Drop the start of the window once enough of its tail is unmodified."""
+        size = held + 2 * _STREAM_CONTEXT
+        tail = self._window[-size:]
+        if len(self._window) <= size or tail != text[-size:]:
+            return
+        # Cut at whitespace so the window never starts in the middle of a token.
+        cut = tail.find(" ", 0, _STREAM_CONTEXT) + 1
+        self._window = tail[cut:]
+        self._window_sent = tail[cut : size - held]
 
 
 @dataclass
@@ -370,6 +397,9 @@ class StreamingPipeline:
     secret split across chunks is caught before any of it is shown. Redactions
     and transforms are applied to the released text. Chunk boundaries are
     therefore not preserved.
+
+    Scans before the end of the stream carry ``partial=True`` in the payload
+    metadata, for detectors that only make sense on a complete response.
 
     On a BLOCK (or REQUIRE_APPROVAL) decision, the guard raises
     :class:`soweak.adapters.errors.SecurityError` and stops consuming the
@@ -411,43 +441,53 @@ class StreamingPipeline:
         ctx = ctx or Context()
         boundary = self._active_boundary()
         buffer = _StreamBuffer(self.scan_every_chars, self.holdback_chars)
-        async for chunk in chunks:
-            if not chunk:
-                continue
-            if boundary is None:
-                yield chunk
-                continue
-            due = buffer.add(chunk)
-            if due is not None:
-                out = buffer.accept(await self.pipeline.arun(Payload(boundary, text=due), ctx))
-                if out:
+        try:
+            async for chunk in chunks:
+                if not chunk:
+                    continue
+                if boundary is None:
+                    yield chunk
+                    continue
+                due = buffer.add(chunk)
+                if due is not None:
+                    decision = await self.pipeline.arun(_partial(boundary, due), ctx)
+                    if out := buffer.accept(decision):
+                        yield out
+            if boundary is not None and (rest := buffer.complete()):
+                decision = await self.pipeline.arun(Payload(boundary, text=rest), ctx)
+                if out := buffer.accept(decision, final=True):
                     yield out
-        rest = buffer.pending()
-        if boundary is not None and rest is not None:
-            decision = await self.pipeline.arun(Payload(boundary, text=rest), ctx)
-            out = buffer.accept(decision, final=True)
-            if out:
-                yield out
+        finally:
+            aclose = getattr(chunks, "aclose", None)
+            if aclose is not None:
+                await aclose()
 
     def guard_sync(self, chunks: Iterator[str], ctx: Context | None = None) -> Iterator[str]:
         """Synchronous variant of :meth:`guard`."""
         ctx = ctx or Context()
         boundary = self._active_boundary()
         buffer = _StreamBuffer(self.scan_every_chars, self.holdback_chars)
-        for chunk in chunks:
-            if not chunk:
-                continue
-            if boundary is None:
-                yield chunk
-                continue
-            due = buffer.add(chunk)
-            if due is not None:
-                out = buffer.accept(self.pipeline.run(Payload(boundary, text=due), ctx))
-                if out:
+        try:
+            for chunk in chunks:
+                if not chunk:
+                    continue
+                if boundary is None:
+                    yield chunk
+                    continue
+                due = buffer.add(chunk)
+                if due is not None:
+                    decision = self.pipeline.run(_partial(boundary, due), ctx)
+                    if out := buffer.accept(decision):
+                        yield out
+            if boundary is not None and (rest := buffer.complete()):
+                decision = self.pipeline.run(Payload(boundary, text=rest), ctx)
+                if out := buffer.accept(decision, final=True):
                     yield out
-        rest = buffer.pending()
-        if boundary is not None and rest is not None:
-            decision = self.pipeline.run(Payload(boundary, text=rest), ctx)
-            out = buffer.accept(decision, final=True)
-            if out:
-                yield out
+        finally:
+            close = getattr(chunks, "close", None)
+            if close is not None:
+                close()
+
+
+def _partial(boundary: Boundary, text: str) -> Payload:
+    return Payload(boundary, text=text, metadata={"partial": True})
