@@ -34,14 +34,13 @@ from __future__ import annotations
 import asyncio
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, fields
-from typing import Any, Mapping
-
 from typing import Protocol, runtime_checkable
 
 from soweak.core.detector import Signal
 from soweak.core.enforcer import Action, Decision, Enforcer
-from soweak.core.types import Context, OwaspCategory, Payload, Severity
+from soweak.core.types import Context, Payload
 from soweak.storage import (
     IN_MEMORY_STORES,
     CounterStore,
@@ -49,7 +48,6 @@ from soweak.storage import (
     InMemoryWindowStore,
     WindowStore,
 )
-
 
 # ---------------------------------------------------------------------------
 # Budget protocol — every budget exposes the same minimal surface.
@@ -255,7 +253,9 @@ class CostBudget(_StoredBudget):
             raise ValueError("limit_usd must be positive")
         self._limit = float(limit_usd)
         self._name = name
-        self._pricing: dict[str, ModelPricing] = dict(pricing) if pricing is not None else dict(DEFAULT_PRICING)
+        self._pricing: dict[str, ModelPricing] = (
+            dict(pricing) if pricing is not None else dict(DEFAULT_PRICING)
+        )
         self._pricing_lock = threading.Lock()
         self._store: CounterStore = store or InMemoryCounterStore()
 
@@ -349,9 +349,7 @@ class BudgetEnforcer(Enforcer):
     def name(self) -> str:
         return self._name
 
-    def decide(
-        self, payload: Payload, signals: list[Signal], ctx: Context
-    ) -> Decision:
+    def decide(self, payload: Payload, signals: list[Signal], ctx: Context) -> Decision:
         scope = getattr(ctx, self._scope_attr, None) or "default"
         remaining = self._budget.remaining(scope)
         if remaining <= 0:
@@ -370,9 +368,7 @@ class BudgetEnforcer(Enforcer):
             return Decision(Action.WARN, payload, list(signals))
         return Decision.allow(payload)
 
-    async def adecide(
-        self, payload: Payload, signals: list[Signal], ctx: Context
-    ) -> Decision:
+    async def adecide(self, payload: Payload, signals: list[Signal], ctx: Context) -> Decision:
         store = getattr(self._budget, "store", None)
         if store is None or isinstance(store, IN_MEMORY_STORES):
             return self.decide(payload, signals, ctx)
@@ -435,9 +431,7 @@ class RateLimitEnforcer(Enforcer):
         store: WindowStore | None = None,
         window_seconds: float = 60.0,
     ) -> None:
-        self._limiter = RateLimiter(
-            requests_per_minute, store=store, window_seconds=window_seconds
-        )
+        self._limiter = RateLimiter(requests_per_minute, store=store, window_seconds=window_seconds)
         self._scope_attr = _check_scope_attr(scope_attr)
         self._name = name
 
@@ -449,9 +443,7 @@ class RateLimitEnforcer(Enforcer):
     def limit(self) -> int:
         return self._limiter.limit
 
-    def decide(
-        self, payload: Payload, signals: list[Signal], ctx: Context
-    ) -> Decision:
+    def decide(self, payload: Payload, signals: list[Signal], ctx: Context) -> Decision:
         scope = getattr(ctx, self._scope_attr, None) or "default"
         already_counted = payload.metadata.get("part") or payload.metadata.get("partial")
         if not already_counted and not self._limiter.allow(scope):
@@ -465,9 +457,7 @@ class RateLimitEnforcer(Enforcer):
             return Decision(Action.WARN, payload, list(signals))
         return Decision.allow(payload)
 
-    async def adecide(
-        self, payload: Payload, signals: list[Signal], ctx: Context
-    ) -> Decision:
+    async def adecide(self, payload: Payload, signals: list[Signal], ctx: Context) -> Decision:
         if isinstance(self._limiter.store, IN_MEMORY_STORES):
             return self.decide(payload, signals, ctx)
         return await asyncio.to_thread(self.decide, payload, signals, ctx)

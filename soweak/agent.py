@@ -40,14 +40,14 @@ import functools
 import inspect
 import sys
 import time
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Awaitable, Callable, Iterable, Iterator, Protocol
+from typing import Any, Protocol
 
 from soweak.core.types import Context
 from soweak.storage import IN_MEMORY_STORES, InMemoryWindowStore, WindowStore
-
 
 # ---------------------------------------------------------------------------
 # Public types
@@ -268,9 +268,7 @@ def guarded_tool(
 
         def check_scopes(ctx: Context | None, args: Any, kwargs: Any) -> Context:
             if ctx is None:
-                raise PermissionError(
-                    f"tool {fn.__name__} called outside an authorize() block"
-                )
+                raise PermissionError(f"tool {fn.__name__} called outside an authorize() block")
             missing = required - _scope_set(ctx.metadata.get(GRANTED_SCOPES_KEY, ()))
             if missing:
                 audit(ctx, args, kwargs, "denied_scope", f"missing scopes: {sorted(missing)}")

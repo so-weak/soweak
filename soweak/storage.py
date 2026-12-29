@@ -34,7 +34,6 @@ import time
 from abc import ABC, abstractmethod
 from pathlib import Path
 from types import TracebackType
-from typing import Any
 
 _log = logging.getLogger(__name__)
 
@@ -214,9 +213,7 @@ class SqliteCounterStore(CounterStore):
             if key is None:
                 self._conn.execute("DELETE FROM soweak_counters")
             else:
-                self._conn.execute(
-                    "DELETE FROM soweak_counters WHERE key = ?", (key,)
-                )
+                self._conn.execute("DELETE FROM soweak_counters WHERE key = ?", (key,))
 
     def reset_prefix(self, prefix: str) -> None:
         with self._lock:

@@ -15,9 +15,7 @@ def test_scan_unknown_subcommand(capsys: pytest.CaptureFixture[str]) -> None:
         main(["nope"])
 
 
-def test_audit_model_missing_file(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_audit_model_missing_file(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """Hashing a non-existent path must fail rather than silently succeed."""
     assert main(["audit", "model", str(tmp_path / "absent.bin")]) == 2
     assert "absent.bin" in capsys.readouterr().err
@@ -35,23 +33,17 @@ def test_audit_model_manifest_missing_entry(
     assert "no entry" in capsys.readouterr().out
 
 
-def test_audit_canaries_missing_corpus(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_audit_canaries_missing_corpus(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     corpus = str(tmp_path / "absent.json")
     argv = ["audit", "canaries", "--corpus", corpus, "--model", "soweak:__version__"]
     assert main(argv) == 2
     assert "absent.json" in capsys.readouterr().err
 
 
-def test_audit_canaries_bad_model_spec(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_audit_canaries_bad_model_spec(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     corpus = tmp_path / "c.json"
     corpus.write_text("[]")
-    code = main(
-        ["audit", "canaries", "--corpus", str(corpus), "--model", "not_a_spec"]
-    )
+    code = main(["audit", "canaries", "--corpus", str(corpus), "--model", "not_a_spec"])
     assert code == 2
     assert "MODULE:FUNC" in capsys.readouterr().err
 
@@ -99,9 +91,7 @@ def test_redteam_policy_wrong_type(
     assert "did not yield a Policy" in capsys.readouterr().err
 
 
-def test_scan_file_does_not_exist(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_scan_file_does_not_exist(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["scan", "--file", str(tmp_path / "absent.txt")]) == 2
     assert "absent.txt" in capsys.readouterr().err
 

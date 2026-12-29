@@ -31,9 +31,10 @@ import hashlib
 import importlib
 import json
 import sys
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterable, Iterator
+from typing import Any
 
 from soweak import (
     BlockEnforcer,
@@ -447,9 +448,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan.set_defaults(func=_cmd_scan)
 
     listcmd = sub.add_parser("list", help="List built-in pattern packs")
-    listcmd.add_argument(
-        "-v", "--verbose", action="store_true", help="Show individual patterns"
-    )
+    listcmd.add_argument("-v", "--verbose", action="store_true", help="Show individual patterns")
     listcmd.set_defaults(func=_cmd_list)
 
     ver = sub.add_parser("version", help="Print the soweak version")

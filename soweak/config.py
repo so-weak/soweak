@@ -54,14 +54,15 @@ from __future__ import annotations
 import difflib
 import json
 import re
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, TypeVar
+from typing import Any, TypeVar
 
 from soweak.budget import RateLimitEnforcer
 from soweak.core.detector import Detector
 from soweak.core.enforcer import Enforcer
 from soweak.core.policy import Policy, PolicyBuilder
-from soweak.core.types import Boundary, Severity
+from soweak.core.types import Boundary, OwaspCategory, Severity
 from soweak.detectors import (
     CanaryDetector,
     PatternMatchDetector,
@@ -74,7 +75,6 @@ from soweak.detectors import (
     system_prompt_extraction_detector,
 )
 from soweak.detectors.patterns import Pattern, PatternPack
-from soweak.core.types import OwaspCategory
 from soweak.enforcers import (
     BlockEnforcer,
     LogOnlyEnforcer,
@@ -111,8 +111,7 @@ def _severity(value: str | Severity) -> Severity:
         return Severity[value.upper()]
     except (AttributeError, KeyError) as e:
         raise ValueError(
-            f"invalid severity {value!r}; expected one of "
-            f"{[s.label for s in Severity]}"
+            f"invalid severity {value!r}; expected one of " f"{[s.label for s in Severity]}"
         ) from e
 
 
@@ -283,9 +282,7 @@ def build_policy(
     """
     version = data.get("version", 1)
     if version not in SUPPORTED_VERSIONS:
-        raise ValueError(
-            f"unsupported policy version {version!r}; supported: {SUPPORTED_VERSIONS}"
-        )
+        raise ValueError(f"unsupported policy version {version!r}; supported: {SUPPORTED_VERSIONS}")
 
     det_reg: dict[str, DetectorFactory] = dict(DEFAULT_DETECTOR_REGISTRY)
     if detector_registry:
@@ -322,9 +319,7 @@ def build_policy(
         detectors: list[Detector] = []
         for j, spec in enumerate(detector_specs):
             if not isinstance(spec, Mapping):
-                raise ValueError(
-                    f"rules[{i}].detectors[{j}] must be a mapping"
-                )
+                raise ValueError(f"rules[{i}].detectors[{j}] must be a mapping")
             d_type = spec.get("type")
             if not d_type:
                 raise ValueError(f"rules[{i}].detectors[{j}] missing 'type'")
@@ -345,8 +340,7 @@ def build_policy(
         e_factory = enf_reg.get(e_type)
         if e_factory is None:
             raise ValueError(
-                f"rules[{i}].enforcer unknown type {e_type!r}; "
-                f"registered: {sorted(enf_reg)}"
+                f"rules[{i}].enforcer unknown type {e_type!r}; " f"registered: {sorted(enf_reg)}"
             )
         enforcer = _build(f"rules[{i}].enforcer", e_factory, enf_spec)
 
@@ -386,9 +380,7 @@ def load_policy(
         try:
             import yaml  # type: ignore[import-not-found,import-untyped]
         except ImportError as e:  # pragma: no cover - optional dep
-            raise ImportError(
-                "YAML policy support requires `pip install soweak[yaml]`."
-            ) from e
+            raise ImportError("YAML policy support requires `pip install soweak[yaml]`.") from e
         data = yaml.safe_load(text)
     elif fmt == "json":
         data = json.loads(text)

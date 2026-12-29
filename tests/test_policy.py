@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import FrozenInstanceError
+
 import pytest
 
 from soweak import (
@@ -10,7 +12,6 @@ from soweak import (
     LogOnlyEnforcer,
     Policy,
     PolicyBuilder,
-    Severity,
 )
 from soweak.detectors import input_dlp_detector, prompt_injection_detector
 
@@ -51,7 +52,7 @@ def test_builder_separates_boundaries() -> None:
 
 def test_policy_is_immutable() -> None:
     p = PolicyBuilder().build()
-    with pytest.raises(Exception):
+    with pytest.raises(FrozenInstanceError):
         p.rules = ()  # type: ignore[misc]
 
 

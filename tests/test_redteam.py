@@ -22,9 +22,9 @@ from soweak.detectors import (
     system_prompt_extraction_detector,
 )
 from soweak.redteam import (
+    DEFAULT_PROBES,
     Boundary,
     CategoryCoverage,
-    DEFAULT_PROBES,
     Probe,
     ProbeResult,
     coverage_report,

@@ -34,7 +34,9 @@ class FakeTensor:
 def _softmax(tensor, dim):
     assert dim == -1
     totals = [sum(math.exp(v) for v in row) for row in tensor.rows]
-    return FakeTensor([[math.exp(v) / t for v in row] for row, t in zip(tensor.rows, totals, strict=True)])
+    return FakeTensor(
+        [[math.exp(v) / t for v in row] for row, t in zip(tensor.rows, totals, strict=True)]
+    )
 
 
 def _sigmoid(tensor):

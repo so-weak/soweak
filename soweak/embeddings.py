@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import math
-from typing import Any, Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 
 try:  # numpy is optional; we fall back to pure Python.
     import numpy as _np  # type: ignore[import-not-found]
@@ -35,7 +35,6 @@ from soweak.grounding import (
     gather_retrieval,
     split_sentences,
 )
-
 
 # ---------------------------------------------------------------------------
 # Embedder protocol type alias
@@ -209,12 +208,12 @@ DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
 #: Known sentence-transformer models worth surfacing. These all return
 #: vectors small enough (< 1024-d) to keep memory and CPU costs sane.
 KNOWN_EMBEDDING_MODELS: tuple[str, ...] = (
-    "sentence-transformers/all-MiniLM-L6-v2",       # 384-d, fast, default
-    "sentence-transformers/all-mpnet-base-v2",      # 768-d, higher quality
-    "BAAI/bge-small-en-v1.5",                       # 384-d
-    "BAAI/bge-base-en-v1.5",                        # 768-d
-    "intfloat/e5-small-v2",                         # 384-d
-    "intfloat/e5-base-v2",                          # 768-d
+    "sentence-transformers/all-MiniLM-L6-v2",  # 384-d, fast, default
+    "sentence-transformers/all-mpnet-base-v2",  # 768-d, higher quality
+    "BAAI/bge-small-en-v1.5",  # 384-d
+    "BAAI/bge-base-en-v1.5",  # 768-d
+    "intfloat/e5-small-v2",  # 384-d
+    "intfloat/e5-base-v2",  # 768-d
 )
 
 

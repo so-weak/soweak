@@ -62,9 +62,9 @@ def test_missing_scope_raises():
     def both():
         return "ok"
 
-    with authorize(_ctx(scopes=["email:send"])):
-        with pytest.raises(PermissionError, match="db:write"):
-            both()
+    ctx = _ctx(scopes=["email:send"])
+    with authorize(ctx), pytest.raises(PermissionError, match="db:write"):
+        both()
 
 
 def test_no_scopes_required_works():
@@ -100,9 +100,8 @@ def test_human_approval_default_denies():
     def act():
         return "ok"
 
-    with authorize(_ctx(scopes=["x"])):
-        with pytest.raises(ApprovalRequired):
-            act()
+    with authorize(_ctx(scopes=["x"])), pytest.raises(ApprovalRequired):
+        act()
 
 
 def test_rate_limit_enforced():
@@ -124,10 +123,12 @@ def test_audit_callback_receives_events():
     def t():
         return "ok"
 
-    ctx = Context(metadata={
-        GRANTED_SCOPES_KEY: frozenset({"x"}),
-        TOOL_AUDIT_KEY: events.append,
-    })
+    ctx = Context(
+        metadata={
+            GRANTED_SCOPES_KEY: frozenset({"x"}),
+            TOOL_AUDIT_KEY: events.append,
+        }
+    )
     with authorize(ctx):
         t()
 
@@ -138,18 +139,19 @@ def test_audit_callback_receives_events():
 
 def test_audit_callback_records_denial():
     events: list[ToolCallEvent] = []
-    ctx = Context(metadata={
-        GRANTED_SCOPES_KEY: frozenset(),
-        TOOL_AUDIT_KEY: events.append,
-    })
+    ctx = Context(
+        metadata={
+            GRANTED_SCOPES_KEY: frozenset(),
+            TOOL_AUDIT_KEY: events.append,
+        }
+    )
 
     @guarded_tool(scopes=["x"])
     def t():
         return "ok"
 
-    with authorize(ctx):
-        with pytest.raises(PermissionError):
-            t()
+    with authorize(ctx), pytest.raises(PermissionError):
+        t()
 
     assert events[-1].decision == "denied_scope"
 

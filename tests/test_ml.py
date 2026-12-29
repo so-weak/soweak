@@ -303,7 +303,18 @@ def test_llm_judge_parser_is_fast_on_long_replies():
         assert time.perf_counter() - start < 1.0, repr(filler)
 
 
-UNPARSEABLE = ["", "I can't help with that.", "95", "2.5", "-0.9", "0,95", "1/10", "9 out of 10", "150%", "95percentile"]
+UNPARSEABLE = [
+    "",
+    "I can't help with that.",
+    "95",
+    "2.5",
+    "-0.9",
+    "0,95",
+    "1/10",
+    "9 out of 10",
+    "150%",
+    "95percentile",
+]
 
 
 @pytest.mark.parametrize("reply", UNPARSEABLE)

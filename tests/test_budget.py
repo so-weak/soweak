@@ -10,9 +10,9 @@ import pytest
 
 from soweak import (
     Action,
+    Boundary,
     BudgetEnforcer,
     BudgetExceededError,
-    Boundary,
     Context,
     CostBudget,
     InMemoryCounterStore,
@@ -27,7 +27,6 @@ from soweak import (
     TokenBudget,
 )
 from soweak.budget import DEFAULT_PRICING
-
 
 # ---------------- TokenBudget ----------------
 

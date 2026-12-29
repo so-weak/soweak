@@ -21,7 +21,6 @@ from soweak.detectors.canary import CanaryDetector
 from soweak.detectors.pattern_match import PatternMatchDetector
 from soweak.enforcers import BlockEnforcer, RedactEnforcer
 
-
 # ---------------- build_policy ----------------
 
 
@@ -54,9 +53,7 @@ def test_build_canary_with_args():
                 {
                     "name": "leak",
                     "boundary": "output",
-                    "detectors": [
-                        {"type": "canary", "tokens": ["S3CR3T"]}
-                    ],
+                    "detectors": [{"type": "canary", "tokens": ["S3CR3T"]}],
                     "enforcer": {"type": "block", "min_severity": "critical"},
                 }
             ]

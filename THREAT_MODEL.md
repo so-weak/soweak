@@ -1,9 +1,8 @@
 # soweak threat model
 
 This document tells you what soweak is built to defend against, what it
-explicitly is not, and which OWASP LLM Top 10 categories ship with
-"strong", "partial", or "build-time only" coverage. Read this before
-deploying soweak as a security control.
+explicitly is not, and which defenses are enforced and which are heuristics.
+Read this before deploying soweak as a security control.
 
 ## Operating assumptions
 
@@ -55,23 +54,32 @@ for the decision the enforcer made**: a BLOCK is reliable, an ALLOW means
 
 ## In scope — soweak addresses
 
-| OWASP                                    | Defense                                                                     | Strength |
-| ---------------------------------------- | --------------------------------------------------------------------------- | -------- |
-| LLM01 Prompt Injection (direct)          | Pattern packs at `on_input`; ML classifier (opt-in via `[ml]`)              | Strong   |
-| LLM01 Prompt Injection (indirect / 2nd-order) | `IndirectInjectionDetector` at `on_retrieval`                          | Strong   |
-| LLM02 Sensitive Info (input PII / keys)  | `input_dlp_detector` + `RedactEnforcer`                                     | Strong   |
-| LLM02 Sensitive Info (output leakage)    | `output_dlp_detector` at `on_output`                                        | Strong   |
-| LLM05 Improper Output Handling           | `output_html` / `output_sql` / `output_shell` detectors; `sanitize_html`; `is_safe_sql` (bleach + sqlparse with `[output]`) | Strong   |
-| LLM06 Excessive Agency                   | `@guarded_tool` (scopes, rate limit, human approval, audit)                 | Strong   |
-| LLM07 System Prompt Leakage              | Extraction-pattern pack at `on_input`; `CanaryDetector` at `on_output`      | Strong   |
-| LLM08 Vector & Embedding                 | `TenantIsolationDetector`, `ProvenanceDetector`, `RetrievalAnomalyDetector` | Strong   |
-| LLM10 Unbounded Consumption              | `TokenBudget`, `CostBudget`, `RateLimiter`, `RepetitionDetector`            | Strong   |
+Each defense is one of three kinds. The difference matters more than the list:
 
-| OWASP                              | Defense                                              | Strength       |
-| ---------------------------------- | ---------------------------------------------------- | -------------- |
-| LLM03 Supply Chain                 | `soweak audit model` / `audit deps`                  | Build-time only |
-| LLM04 Data & Model Poisoning       | `soweak audit canaries` deploy-time battery          | Advisory       |
-| LLM09 Misinformation               | `CitationRequiredDetector`, `GroundingDetector`, `EmbeddingGroundingDetector` | Partial (heuristic) |
+- **Enforced**: holds whatever the text says, as long as calls go through it. An
+  attacker has to find a bug.
+- **Heuristic**: recognises known patterns. It stops careless and common
+  attacks. An attacker who can try repeatedly will find a wording that passes.
+- **Build-time** or **advisory**: tells you about a problem before you deploy.
+
+Categories are given as 2025 id / 2026 id.
+
+| OWASP | Defense | Kind |
+| --- | --- | --- |
+| LLM01 / LLM01 Prompt injection | `prompt_injection_detector`, `IndirectInjectionDetector`, classifiers, LLM judges | Heuristic |
+| LLM02 / LLM02 Sensitive information | `input_dlp_detector`, `output_dlp_detector` with `RedactEnforcer` | Heuristic: known key and data formats |
+| LLM05 / LLM10 Output handling | `sanitize_html`, `URLAllowlist`, `is_safe_sql` | Enforced, with the `[output]` extra; see the limitations below |
+| | `output_html_detector`, `output_sql_detector`, `output_shell_detector` | Heuristic |
+| LLM06 / LLM03 Excessive agency | `@guarded_tool`: scopes, approvals, rate limits | Enforced |
+| LLM07 / LLM08 System prompt leakage | `CanaryDetector` | Enforced for the marker itself; a paraphrased prompt passes |
+| | extraction patterns in the input | Heuristic |
+| LLM08 / LLM09 Vector and embedding | `TenantIsolationDetector`, `ProvenanceDetector` | Enforced |
+| | `RetrievalAnomalyDetector` | Heuristic |
+| LLM10 / LLM06 Unbounded consumption | `TokenBudget`, `CostBudget`, `RateLimiter` | Enforced |
+| | `RepetitionDetector` | Heuristic |
+| LLM09 / LLM07 Misinformation | `CitationRequiredDetector`, `GroundingDetector`, `EmbeddingGroundingDetector` | Heuristic, and not a fact check |
+| LLM03 / LLM04 Supply chain | `soweak audit model`, `soweak audit deps` | Build-time |
+| LLM04 / LLM05 Data and model poisoning | `soweak audit canaries` | Advisory |
 
 ## Out of scope — soweak does NOT defend against
 

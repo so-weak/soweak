@@ -87,7 +87,10 @@ def test_quoted_thresholds_are_numbers():
         ({"type": "canary", "tokens": ["X"], "severity": 3}, "invalid severity"),
         ({"type": "pattern_match", "pack": {"patterns": [{"regex": "("}]}}, r"patterns\[0\].*'\('"),
         ({"type": "pattern_match", "pack": {"patterns": [{}]}}, r"patterns\[0\] missing 'regex'"),
-        ({"type": "pattern_match", "pack": {"patterns": ["x"]}}, r"patterns\[0\] must be a mapping"),
+        (
+            {"type": "pattern_match", "pack": {"patterns": ["x"]}},
+            r"patterns\[0\] must be a mapping",
+        ),
         ({"type": "pattern_match", "pack": "x"}, "pack must be a mapping"),
         ({"type": "pattern_match", "pack": {"category": "LLM99"}}, "LLM99"),
         ({"type": "citation_required", "citation_regex": "("}, "citation_required"),
@@ -126,7 +129,10 @@ def test_enforcer_errors_are_value_errors_with_a_path(enforcer):
     ("spec", "message"),
     [
         ({"rule": []}, "'rule'.*did you mean 'rules'"),
-        ({"rules": [{**_rule(), "detector": []}]}, r"rules\[0\].*'detector'.*did you mean 'detectors'"),
+        (
+            {"rules": [{**_rule(), "detector": []}]},
+            r"rules\[0\].*'detector'.*did you mean 'detectors'",
+        ),
         ({"rules": [{**_rule(), "enabled": False}]}, r"rules\[0\].*'enabled'"),
     ],
 )

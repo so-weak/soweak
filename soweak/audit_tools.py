@@ -24,15 +24,15 @@ import hashlib
 import importlib.metadata as md
 import json
 import re
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Iterable, Mapping, Sequence
+from typing import Any
 
 from soweak.core.detector import Detector
 from soweak.core.policy import Policy, Rule
 from soweak.core.types import Boundary
 from soweak.enforcers import BlockEnforcer, LogOnlyEnforcer, RedactEnforcer, ThresholdEnforcer
-
 
 # ---------------------------------------------------------------------------
 # LLM03 — model integrity & dependency audit

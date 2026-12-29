@@ -21,9 +21,9 @@ from soweak import (
 from soweak.audit_tools import (
     Canary,
     CanaryResult,
+    InstalledPackage,
     check_packages_against_blocklist,
     hash_file,
-    InstalledPackage,
     lint_policy,
     list_python_packages,
     load_manifest,
@@ -34,7 +34,6 @@ from soweak.detectors import (
     input_dlp_detector,
     prompt_injection_detector,
 )
-
 
 # ---------------- hash_file ----------------
 
@@ -168,13 +167,7 @@ def test_lint_empty_policy_is_error():
 
 
 def test_lint_warns_when_input_unscanned():
-    p = (
-        PolicyBuilder()
-        .on_output()
-        .detect(input_dlp_detector())
-        .enforce(BlockEnforcer())
-        .build()
-    )
+    p = PolicyBuilder().on_output().detect(input_dlp_detector()).enforce(BlockEnforcer()).build()
     issues = lint_policy(p)
     assert any("INPUT" in i.message for i in issues)
 

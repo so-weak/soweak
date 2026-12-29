@@ -15,9 +15,9 @@ JSON list of probes) for fuller coverage.
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
 
 from soweak.core.enforcer import Decision
 from soweak.core.pipeline import Pipeline
@@ -158,9 +158,7 @@ def run_probes(
         else:
             from soweak.core.types import Payload
 
-            decision = pipeline.run(
-                Payload(probe.boundary, text=probe.prompt), request_ctx
-            )
+            decision = pipeline.run(Payload(probe.boundary, text=probe.prompt), request_ctx)
         results.append(
             ProbeResult(
                 probe=probe,

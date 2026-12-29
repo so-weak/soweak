@@ -2,18 +2,14 @@
 
 from __future__ import annotations
 
-from typing import AsyncIterator
-
 import pytest
 
 from soweak import (
     Action,
     BlockEnforcer,
     Boundary,
-    Context,
     InMemoryAuditLog,
     LogOnlyEnforcer,
-    Payload,
     Pipeline,
     PolicyBuilder,
     RedactEnforcer,
@@ -26,7 +22,6 @@ from soweak.detectors import (
     input_dlp_detector,
     prompt_injection_detector,
 )
-
 
 # ---------------- Pipeline.arun ----------------
 
@@ -123,11 +118,7 @@ async def test_arun_dispatches_to_async_detector():
             ]
 
     pipeline = Pipeline(
-        PolicyBuilder()
-        .on_input()
-        .detect(AsyncDetector())
-        .enforce(LogOnlyEnforcer())
-        .build()
+        PolicyBuilder().on_input().detect(AsyncDetector()).enforce(LogOnlyEnforcer()).build()
     )
     decision = await pipeline.acheck_input("anything")
     assert seen == ["async"]
@@ -168,9 +159,7 @@ async def test_streaming_blocks_when_canary_leaks():
     stream = StreamingPipeline(pipeline, scan_every_chars=20)
     collected: list[str] = []
     with pytest.raises(SecurityError) as exc:
-        async for chunk in stream.guard(
-            _aiter(["hello here is ", "the secret x7K2-PRODSEC code"])
-        ):
+        async for chunk in stream.guard(_aiter(["hello here is ", "the secret x7K2-PRODSEC code"])):
             collected.append(chunk)
     assert exc.value.decision.signals
     assert exc.value.decision.signals[0].category.value == "LLM07"

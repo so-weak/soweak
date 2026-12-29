@@ -8,10 +8,9 @@ tokenizer accepts non-Latin scripts.
 
 from __future__ import annotations
 
-import re
 import signal
+from collections.abc import Iterator
 from contextlib import contextmanager
-from typing import Iterator
 
 import pytest
 
@@ -28,7 +27,6 @@ from soweak.detectors import (
 )
 from soweak.detectors.patterns import PatternPack
 from soweak.grounding import gather_retrieval, split_sentences, tokenize
-
 
 ALL_PACKS: list[PatternPack] = [
     PROMPT_INJECTION_PACK,

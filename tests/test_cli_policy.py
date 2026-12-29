@@ -52,8 +52,7 @@ def _console_script(cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
 
 def test_console_script_finds_a_policy_module_in_the_working_directory(tmp_path: Path) -> None:
     (tmp_path / "mypolicy_cwd.py").write_text(
-        "from soweak import build_policy\n"
-        f"policy = build_policy({BLOCK_INJECTION!r})\n"
+        "from soweak import build_policy\n" f"policy = build_policy({BLOCK_INJECTION!r})\n"
     )
     done = _console_script(tmp_path, "scan", "--policy", "mypolicy_cwd:policy", INJECTION)
     assert done.returncode == 1, done.stderr

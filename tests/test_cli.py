@@ -15,6 +15,7 @@ def test_version(capsys: pytest.CaptureFixture[str]) -> None:
     assert code == 0
     out = capsys.readouterr().out.strip()
     from soweak import __version__
+
     assert out == __version__
 
 

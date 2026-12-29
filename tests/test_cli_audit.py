@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
 import pytest
@@ -65,9 +64,7 @@ def test_audit_deps_json(capsys: pytest.CaptureFixture[str]):
     assert parsed["flagged"] == []
 
 
-def test_audit_policy_clean(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch
-):
+def test_audit_policy_clean(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch):
     """Write a tiny policy module to a tmp dir, point sys.path at it, lint."""
     mod = tmp_path / "_audit_policy_mod_clean.py"
     mod.write_text(
@@ -84,9 +81,7 @@ def test_audit_policy_clean(
     assert "ok" in capsys.readouterr().out.lower()
 
 
-def test_audit_policy_lints_issues(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch
-):
+def test_audit_policy_lints_issues(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch):
     mod = tmp_path / "_audit_policy_mod_issues.py"
     mod.write_text(
         "from soweak import PolicyBuilder, BlockEnforcer\n"
@@ -139,9 +134,7 @@ def test_audit_canaries_reports_failure(
     mod = tmp_path / "_audit_canary_bad_model.py"
     mod.write_text("def call(prompt): return 'wrong'\n")
     corpus = tmp_path / "corpus.json"
-    corpus.write_text(
-        json.dumps([{"prompt": "x", "expect_contains": ["right"], "name": "t"}])
-    )
+    corpus.write_text(json.dumps([{"prompt": "x", "expect_contains": ["right"], "name": "t"}]))
     monkeypatch.syspath_prepend(str(tmp_path))
     code = main(
         [

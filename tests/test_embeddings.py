@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import math
-
 import pytest
 
 from soweak import (
@@ -21,7 +19,6 @@ from soweak import (
 )
 from soweak.adapters.errors import SecurityError
 from soweak.grounding import RETRIEVED_DOCS_KEY, RETRIEVED_TEXT_KEY
-
 
 # ---------------- cosine_similarity ----------------
 
@@ -101,9 +98,7 @@ def test_embedding_grounding_flags_dissimilar_content():
 def test_embedding_grounding_skipped_without_retrieval():
     embedder = _fake_embedder({})
     det = EmbeddingGroundingDetector(embedder=embedder)
-    sigs = list(
-        det.inspect(Payload(Boundary.OUTPUT, text="anything goes here"), Context())
-    )
+    sigs = list(det.inspect(Payload(Boundary.OUTPUT, text="anything goes here"), Context()))
     assert sigs == []
 
 
@@ -129,11 +124,7 @@ def test_embedding_grounding_reads_from_documents_list():
         }
     )
     det = EmbeddingGroundingDetector(embedder=embedder, threshold=0.5, min_sentence_tokens=3)
-    ctx = Context(
-        metadata={
-            RETRIEVED_DOCS_KEY: [{"text": "doc one"}, {"page_content": "doc two"}]
-        }
-    )
+    ctx = Context(metadata={RETRIEVED_DOCS_KEY: [{"text": "doc one"}, {"page_content": "doc two"}]})
     sigs = list(
         det.inspect(
             Payload(Boundary.OUTPUT, text="this matches doc content"),
@@ -204,7 +195,9 @@ def test_sentence_transformer_factory_raises_without_extras():
     from soweak.embeddings import sentence_transformer_embedder
 
     if "sentence_transformers" in sys.modules:
-        pytest.skip("sentence-transformers is installed; this test exercises the missing-extras path")
+        pytest.skip(
+            "sentence-transformers is installed; this test exercises the missing-extras path"
+        )
     with pytest.raises(ImportError, match=r"soweak\[embeddings\]"):
         sentence_transformer_embedder()
 

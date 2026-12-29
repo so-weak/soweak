@@ -6,9 +6,9 @@ import multiprocessing
 import sqlite3
 import threading
 import time
+from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
 from pathlib import Path
-from typing import Iterator
 
 import pytest
 
@@ -23,7 +23,6 @@ from soweak import (
     SqliteWindowStore,
     TokenBudget,
 )
-
 
 # ---------------- CounterStore contract ----------------
 
@@ -266,9 +265,7 @@ def test_token_budget_concurrent_charges_never_exceed_limit(
 
 
 @pytest.mark.parametrize("store_factory", ["memory", "sqlite"])
-def test_rate_limiter_concurrent_allow_count_is_correct(
-    store_factory: str, tmp_path: Path
-) -> None:
+def test_rate_limiter_concurrent_allow_count_is_correct(store_factory: str, tmp_path: Path) -> None:
     """Hammer allow() from N threads; count of True returns equals the limit
     when total attempts >= limit (within one window)."""
     store_obj: object

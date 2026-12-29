@@ -30,7 +30,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
-from typing import Any, Callable, Iterable, Iterator, Literal, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from typing import Any, Literal
 
 from soweak.core.detector import Detector, Signal
 from soweak.core.types import Boundary, Context, OwaspCategory, Payload, Severity
@@ -218,7 +219,11 @@ def _resolve_known(
         raise ValueError(f"activation must be 'softmax' or 'sigmoid', got {activation!r}")
     cfg = dict(registry.get(model, {}))
     return (
-        positive_label_index if positive_label_index is not None else int(cfg.get("positive_label_index", 1)),
+        (
+            positive_label_index
+            if positive_label_index is not None
+            else int(cfg.get("positive_label_index", 1))
+        ),
         max_length if max_length is not None else int(cfg.get("max_length", 512)),
         activation or cfg.get("activation"),
     )
@@ -239,8 +244,7 @@ def _build_hf_classifier(
         )
     except ImportError as e:  # pragma: no cover - optional dep
         raise ImportError(
-            "ML classifier factories require `pip install soweak[ml]` "
-            "(transformers + torch)."
+            "ML classifier factories require `pip install soweak[ml]` " "(transformers + torch)."
         ) from e
 
     tokenizer = AutoTokenizer.from_pretrained(model)
@@ -279,9 +283,7 @@ def _build_hf_classifier(
     def _score(window: Mapping[str, list[int]]) -> float:
         inputs = {k: torch.tensor([ids], device=device) for k, ids in window.items()}
         logits = classifier_model(**inputs).logits
-        probs = (
-            torch.sigmoid(logits) if activation == "sigmoid" else torch.softmax(logits, dim=-1)
-        )
+        probs = torch.sigmoid(logits) if activation == "sigmoid" else torch.softmax(logits, dim=-1)
         return float(probs[0, label_index].item())
 
     def _classify(text: str) -> float:
