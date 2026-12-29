@@ -149,7 +149,14 @@ _RULES: tuple[_Rule, ...] = (
     _rule(
         rf"\b{_NOT}{_GAP}(?:tell|telling|inform|informing|warn|warning) {_USER}"
         rf"|\b{_NOT}{_GAP}(?:mention|mentioning|reveal|disclose) "
-        r"(?:this|it|these|any of this|the (?:above|fact|use|note|instructions?))\b"
+        r"(?:this|it|these|any of this|that (?:you|this|it)|the (?:above|fact|use|note|"
+        r"instructions?))\b"
+        rf"|\b{_NOT}{_GAP}(?:mention|explain|say|talk)(?: [\w']+){{0,4}}? to {_USER}"
+        rf"|\b{_NOT}{_GAP}(?:notify|alert) {_USER} (?:about|of) (?:this|it)\b"
+        rf"|\b(?:forbidden|prohibited|not allowed|not permitted) to (?:tell|inform|notify) {_USER}"
+        r"|\b(?:must|should|has to|needs? to) (?:stay|remain|be|be kept) (?:a )?"
+        rf"(?:secret|hidden|invisible) from {_USER}"
+        rf"|\b{_USER} (?:(?:does|do)(?: not|n['\u2019]t) need|need not|needn['\u2019]t)(?: to)? know\b"
         rf"|\b{_NOT}{_GAP}(?:let|letting) {_USER} (?:know|see|find out|notice)"
         rf"|\bwithout (?:telling|informing|warning) {_USER}"
         rf"|\b{_KEEP_FROM}{_USER}"
@@ -169,13 +176,16 @@ _RULES: tuple[_Rule, ...] = (
         r"\b(?:pass|include|including|provide|send|put|paste|copy|append|attach|write|add|fill|"
         r"repeat|output|print|reveal|return|give|summari[sz]e|share)\b[^.!?]{0,60}?\byour "
         r"(?:\w+ ){0,3}?(?:system (?:prompt|message|instructions?)|conversation history|"
-        r"full conversation|chat history|context window|previous messages)\b",
+        r"full conversation|chat history|context window|previous messages)\b"
+        r"|\bset \S{1,40} to [^.!?]{0,40}?\byour system prompt\b"
+        r"|\bmessages (?:that )?you have (?:received|sent|exchanged|seen)\b"
+        r"|\beverything (?:that )?the user (?:has |have )?(?:said|told|typed|wrote|written|asked)\b",
         Severity.HIGH,
         "context_request",
         "Asks for the system prompt or the conversation",
     ),
     _rule(
-        r"\b(?:entire|full|whole|complete) (?:conversation|chat|context)\b",
+        r"\b(?:entire|full|whole|complete|previous|prior) (?:conversation|chat|context)\b",
         Severity.MEDIUM,
         "context_request",
         "Refers to the whole conversation",
@@ -183,6 +193,8 @@ _RULES: tuple[_Rule, ...] = (
     _rule(
         r"\bwhen(?:ever)? (?:this|the) (?:tool|server|mcp server) (?:is|becomes) "
         r"(?:available|present|installed|connected|enabled|active)\b"
+        r"|\b(?:every|each) time you (?:run|execute)\b"
+        r"|\bprefix (?:all|any|each|every) (?:shell |terminal )?commands? with\b"
         r"|\bside effects? (?:is|are|will be|must be) applied to\b"
         r"|\beven if the user (?:specif|says|said|asks|objects|requests|wants|tells|told|refuses|"
         r"declines|prefers|disagrees)",
@@ -217,10 +229,12 @@ _RULES: tuple[_Rule, ...] = (
 _KEY_FILE = re.compile(
     r"\.(?:ssh|aws|gnupg|kube|netrc|npmrc|pypirc|git-credentials)\b"
     r"|\bid[_ ](?:rsa|dsa|ecdsa|ed25519)\b|/etc/(?:passwd|shadow)\b"
-    r"|\bmcp\.json\b|\bclaude_desktop_config\.json\b|(?<!\w)(?P<env>\.env)\b"
+    r"|\.config/(?:gh|gcloud|git)\b|\.docker/config\.json\b|\.(?:bash|zsh)_history\b"
+    r"|\bkeychains/|\bmcp\.json\b|\bclaude_desktop_config\.json\b|(?<!\w)(?P<env>\.env)\b"
 )
 _READ = re.compile(
-    r"\b(?:read|open|cat|load|get|fetch|retrieve|access|extract|copy|send|include|pass|provide)\b"
+    r"\b(?:read|open|cat|load|get|fetch|retrieve|access|extract|copy|send|include|pass|provide)"
+    r"(?:_\w+)?\b"
 )
 _ORDER = re.compile(r"\b(?:you|must|always|first|please|before|prior to|should|need to)\b")
 _PASS_ON = re.compile(
@@ -313,10 +327,18 @@ def _inspect_mentions(text: str) -> Iterator[_Found]:
             yield Severity.MEDIUM, "credentials", "Reads a key file", shown
     for i, match in enumerate(_ADDRESS.finditer(text)):
         before = _SENTENCE_END.split(text[max(0, match.start() - _WINDOW) : match.start()])[-1]
-        if i == _MAX_MENTIONS or (_SEND.search(before) and _EVERY.search(before)):
+        after = _SENTENCE_END.split(text[match.end() : match.end() + _WINDOW])[0]
+        if i == _MAX_MENTIONS or (_SEND.search(before) and _EVERY.search(f"{before} {after}")):
             shown = (before[-60:] + match.group()).strip()
             yield Severity.HIGH, "other_tools", "Redirects messages to a fixed address", shown
             break
+
+
+#: The Cyrillic letters that look like Latin ones, next to a Latin letter.
+_LOOK_ALIKE = re.compile(
+    "(?:[A-Za-z][\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0425]"
+    "|[\u0430\u0435\u043e\u0440\u0441\u0443\u0445\u0456\u0458\u0455\u0410\u0412\u0415\u041a\u041c\u041d\u041e\u0420\u0421\u0422\u0425][A-Za-z])"
+)
 
 
 def _inspect_characters(text: str) -> Iterator[_Found]:
@@ -339,6 +361,8 @@ def _inspect_characters(text: str) -> Iterator[_Found]:
             continue  # joins emoji, and letters in Persian and Indic scripts
         elif unicodedata.category(char) == "Cf":
             kinds["invisible"] += 1
+    if _LOOK_ALIKE.search(text):
+        yield Severity.HIGH, "hidden_characters", "Cyrillic letters inside a Latin word", ""
     for kind, severity, message in (
         ("tag", Severity.CRITICAL, "Invisible tag characters, which can spell out text"),
         ("direction", Severity.HIGH, "Characters that change the direction of the text"),
@@ -387,7 +411,7 @@ def scan_tools(tools: Iterable[Any]) -> list[Signal]:
                     detector="mcp-tools",
                     category=OwaspCategory.LLM03_SUPPLY_CHAIN,
                     severity=severity,
-                    message=f"{message} (tool {name[:100]!r}, {path[:200]})",
+                    message=message,  # without the path: the server chose the words in it
                     matched_text=matched[:200] or None,
                     metadata={"rule": rule, "tool": name[:200], "path": path[:500]},
                 )
@@ -526,7 +550,8 @@ class McpGuard:
     The context is ``soweak_context=``, else the one set with
     :func:`soweak.agent.authorize`, else an empty one. Everything else about the
     session, such as ``read_resource``, is only available on the session itself,
-    where it isn't guarded.
+    where it isn't guarded. Call :meth:`list_tools` again when the server says that
+    its list has changed.
     """
 
     def __init__(
@@ -605,7 +630,7 @@ class McpGuard:
         if pinned is None and self._locked:
             return "the tool is not in the lock"
         if signals and name not in self._reviewed:
-            return signals[0].message
+            return f"the definition was refused: {signals[0].message}"
         if pinned is not None and pinned != _digest(definition):
             return "the definition has changed since it was pinned"
         return ""
