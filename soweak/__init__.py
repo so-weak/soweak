@@ -84,6 +84,7 @@ from soweak.core import (
     Signal,
     StreamingPipeline,
 )
+from soweak.egress import MarkdownLinkDetector, link_guard_enforcer
 from soweak.embeddings import (
     EmbeddingGroundingDetector,
     cosine_similarity,
@@ -95,10 +96,20 @@ from soweak.enforcers import (
     ThresholdEnforcer,
     TransformEnforcer,
 )
+from soweak.flow import (
+    FLOW_SESSION_KEY,
+    FlowCall,
+    FlowDetector,
+    FlowSession,
+    FlowViolation,
+    ToolFlow,
+    flow_tool,
+)
 from soweak.grounding import (
     CitationRequiredDetector,
     GroundingDetector,
 )
+from soweak.mcp import McpGuard, ToolChanges, pin_tools, scan_tools, verify_tools
 from soweak.ml import MLClassifierDetector
 from soweak.output import (
     URLAllowlist,
@@ -159,9 +170,11 @@ __all__ = [
     "ThresholdEnforcer",
     "TransformEnforcer",
     # output sanitisation (LLM05)
+    "MarkdownLinkDetector",
     "URLAllowlist",
     "html_sanitizer_enforcer",
     "is_safe_sql",
+    "link_guard_enforcer",
     "sanitize_html",
     # tool authorization (LLM06)
     "ApprovalRequired",
@@ -170,6 +183,20 @@ __all__ = [
     "authorize",
     "current_context",
     "guarded_tool",
+    # Data flow between tools
+    "FLOW_SESSION_KEY",
+    "FlowCall",
+    "FlowDetector",
+    "FlowSession",
+    "FlowViolation",
+    "ToolFlow",
+    "flow_tool",
+    # MCP
+    "McpGuard",
+    "ToolChanges",
+    "pin_tools",
+    "scan_tools",
+    "verify_tools",
     # budgets & rate limits (LLM10)
     "Budget",
     "BudgetEnforcer",

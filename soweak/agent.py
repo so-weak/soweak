@@ -81,7 +81,9 @@ class ToolCallEvent:
     tool: str
     arguments: dict[str, Any]
     scopes: tuple[str, ...]
-    decision: str  # "allowed" | "denied_scope" | "denied_rate" | "denied_approval"
+    #: "allowed", "denied_scope", "denied_rate" or "denied_approval"; from
+    #: :func:`soweak.flow.flow_tool` also "approved_flow" or "denied_flow".
+    decision: str
     user_id: str | None
     tenant_id: str | None
     reason: str = ""

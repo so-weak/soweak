@@ -75,14 +75,17 @@ from soweak.detectors import (
     system_prompt_extraction_detector,
 )
 from soweak.detectors.patterns import Pattern, PatternPack
+from soweak.egress import MarkdownLinkDetector, link_guard_enforcer
 from soweak.enforcers import (
     BlockEnforcer,
     LogOnlyEnforcer,
     RedactEnforcer,
     ThresholdEnforcer,
+    TransformEnforcer,
 )
+from soweak.flow import FlowDetector, ToolFlow
 from soweak.grounding import CitationRequiredDetector, GroundingDetector
-from soweak.output import html_sanitizer_enforcer
+from soweak.output import URLAllowlist, html_sanitizer_enforcer
 from soweak.rag import (
     IndirectInjectionDetector,
     ProvenanceDetector,
@@ -149,6 +152,7 @@ def _pattern_pack(spec: Any) -> PatternPack:
     if not isinstance(spec, Mapping):
         raise ValueError("pack must be a mapping")
     _reject_unknown_keys("pack", spec, _PACK_KEYS)
+    category = OwaspCategory(spec.get("category", "LLM01"))
     patterns = spec.get("patterns")
     if not isinstance(patterns, (list, tuple)) or not patterns:
         raise ValueError("pack.patterns must be a non-empty list")
@@ -157,7 +161,7 @@ def _pattern_pack(spec: Any) -> PatternPack:
         raise ValueError(f"pack.normalize must be true or false, got {normalize!r}")
     return PatternPack(
         name=spec.get("name", "custom"),
-        category=OwaspCategory(spec.get("category", "LLM01")),
+        category=category,
         patterns=tuple(_pattern(i, p) for i, p in enumerate(patterns)),
         version=str(spec.get("version", "1.0")),
         normalize=normalize,
@@ -192,6 +196,51 @@ def _make_pattern_match(*, pack: Mapping[str, Any], **kwargs: Any) -> PatternMat
     return PatternMatchDetector(_pattern_pack(pack), **kwargs)
 
 
+def _flag(name: str, value: Any) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{name} must be true or false, got {value!r}")
+    return value
+
+
+def _allowlist(hosts: tuple[str, ...], schemes: tuple[str, ...]) -> URLAllowlist:
+    for host in hosts:
+        if "/" in host or host.count(":") == 1:  # it would never match anything
+            raise ValueError(f"hosts takes names without scheme, port or path, got {host!r}")
+    return URLAllowlist(schemes=frozenset(schemes), hosts=frozenset(hosts))
+
+
+def _make_markdown_links(
+    *,
+    hosts: tuple[str, ...],
+    schemes: tuple[str, ...] = ("https",),
+    images_only: bool = False,
+    **kwargs: Any,
+) -> MarkdownLinkDetector:
+    return MarkdownLinkDetector(
+        _allowlist(hosts, schemes), images_only=_flag("images_only", images_only), **kwargs
+    )
+
+
+def _tool_flow(name: str, spec: Any) -> ToolFlow:
+    if not isinstance(spec, Mapping):
+        raise ValueError(f"{name} must be a mapping")
+    _reject_unknown_keys(name, spec, _TOOL_KEYS)
+    return ToolFlow(
+        sends_out=_flag(f"{name}.sends_out", spec.get("sends_out", True)),
+        trusted_args=spec.get("trusted_args", ()),
+    )
+
+
+def _make_flow(*, tools: Mapping[str, Any], unknown: Any = None, **kwargs: Any) -> FlowDetector:
+    if not isinstance(tools, Mapping):
+        raise ValueError("tools must map tool names to what they do")
+    if unknown is not None:
+        kwargs["unknown"] = _tool_flow("unknown", unknown)
+    return FlowDetector(
+        {name: _tool_flow(f"tools.{name}", t) for name, t in tools.items()}, **kwargs
+    )
+
+
 #: Default mapping from string ``type`` to detector factory. Each factory
 #: accepts only keyword arguments matched from the YAML/JSON spec.
 DEFAULT_DETECTOR_REGISTRY: dict[str, DetectorFactory] = {
@@ -215,6 +264,10 @@ DEFAULT_DETECTOR_REGISTRY: dict[str, DetectorFactory] = {
     "grounding": from_spec(GroundingDetector, lists=["retrieval_keys"]),
     # Streaming (LLM10)
     "repetition": from_spec(RepetitionDetector),
+    # Links and images in output (LLM05)
+    "markdown_links": from_spec(_make_markdown_links, lists=["hosts", "schemes"]),
+    # Tool calls (LLM06)
+    "flow": from_spec(_make_flow),
     # Generic
     "pattern_match": from_spec(_make_pattern_match),
 }
@@ -232,6 +285,18 @@ def _make_threshold(**kwargs: Any) -> ThresholdEnforcer:
     return ThresholdEnforcer(**kwargs)
 
 
+def _make_link_guard(
+    *,
+    hosts: tuple[str, ...],
+    schemes: tuple[str, ...] = ("https",),
+    images_only: bool = False,
+    **kwargs: Any,
+) -> TransformEnforcer:
+    return link_guard_enforcer(
+        _allowlist(hosts, schemes), images_only=_flag("images_only", images_only), **kwargs
+    )
+
+
 def _make_rate_limit(*, store: WindowStore | None = None, **kwargs: Any) -> RateLimitEnforcer:
     if store is not None and not isinstance(store, WindowStore):
         raise ValueError(
@@ -247,6 +312,7 @@ DEFAULT_ENFORCER_REGISTRY: dict[str, EnforcerFactory] = {
     "log_only": from_spec(LogOnlyEnforcer),
     "threshold": from_spec(_make_threshold),
     "html_sanitizer": from_spec(html_sanitizer_enforcer, lists=["allowed_tags"]),
+    "link_guard": from_spec(_make_link_guard, lists=["hosts", "schemes"]),
     "rate_limit": from_spec(_make_rate_limit),
 }
 
@@ -261,6 +327,7 @@ SUPPORTED_VERSIONS: tuple[int, ...] = (1,)
 _POLICY_KEYS = ("version", "description", "rules")
 _RULE_KEYS = ("name", "description", "boundary", "detectors", "enforcer")
 _PACK_KEYS = ("name", "description", "category", "version", "patterns", "normalize")
+_TOOL_KEYS = ("sends_out", "trusted_args")
 _PATTERN_KEYS = ("regex", "severity", "description", "confidence", "attack_type")
 
 
