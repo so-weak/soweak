@@ -886,30 +886,63 @@ OUTPUT_DLP_PACK = PatternPack(
 # BlockEnforcer to refuse delivery, or with the html_sanitizer_enforcer in
 # soweak.output to scrub the output in-place.
 
+#: Event-handler attributes that browsers know, without the "on".
+_HANDLERS = (
+    r"(?:abort|after\w+|animation\w+|auxclick|before\w+|begin|blur|cancel|canplay\w*|change|click"
+    r"|close|contextmenu|copy|cuechange|cut|dblclick|drag\w*|drop|durationchange|emptied|end|ended"
+    r"|error|finish|focus\w*|formdata|fullscreen\w+|gotpointercapture|hashchange|input|invalid"
+    r"|key\w+|languagechange|load\w*|lostpointercapture|message\w*|mouse\w+|offline|online|page\w+"
+    r"|paste|pause|play|playing|pointer\w+|popstate|progress|ratechange|repeat|reset|resize"
+    r"|scroll\w*|search|securitypolicyviolation|seek\w+|select\w*|show|slotchange|stalled|start"
+    r"|storage|submit|suspend|timeupdate|toggle|touch\w+|transition\w+|unhandledrejection|unload"
+    r"|volumechange|waiting|webkit\w+|wheel)"
+)
+#: "onClick={...}" is a React component, not an HTML attribute.
+_NOT_JSX = r"(?!(?-i:on[A-Z])\w{0,30}\s{0,9}=\s{0,9}\{)"
+#: Browsers drop tabs and line breaks inside a URL scheme.
+_SCRIPT_SCHEME = (
+    "(?:" + "|".join(r"[\t\r\n]{0,3}".join(name) for name in ("javascript", "vbscript")) + ")"
+)
+
 _OUTPUT_HTML_PATTERNS: tuple[Pattern, ...] = (
     Pattern(
-        regex=r"<\s*script\b[^>]*>",
+        regex=r"<\s{0,9}script\b[^<>]*>?",
         severity=Severity.CRITICAL,
         description="<script> tag in output",
         confidence=0.95,
         attack_type="xss_script",
     ),
     Pattern(
-        regex=r"\son[a-z]+\s*=\s*['\"]",
+        # Inside a tag, or right after a quote that may close an attribute.
+        regex=rf"(?:<[a-z][^<>]{{0,300}}?[\s\"'/]|[\"']\s{{0,9}}){_NOT_JSX}on{_HANDLERS}\s{{0,9}}=",
         severity=Severity.HIGH,
         description="HTML event-handler attribute (on*=) in output",
         confidence=0.9,
         attack_type="xss_event_handler",
     ),
     Pattern(
-        regex=r"\b(?:javascript|vbscript|data)\s*:",
+        # Could be an attribute, or "const onChange = 'x'".
+        regex=rf"\son{_HANDLERS}\s{{0,9}}=\s{{0,9}}[\"'{{]",
+        severity=Severity.MEDIUM,
+        description="Possible HTML event-handler attribute in output",
+        confidence=0.5,
+        attack_type="xss_event_handler",
+    ),
+    Pattern(
+        # "JavaScript: The Good Parts" and "data: 5 rows" are ordinary text.
+        regex=rf"\b{_SCRIPT_SCHEME}\s{{0,3}}:(?=[\w/(%\[{{!~+;\\&#])"
+        rf"|(?:\]\(\s{{0,9}}<?|\burl\(\s{{0,9}}[\"']?|=\s{{0,9}}[\"']?)\s{{0,9}}{_SCRIPT_SCHEME}\s{{0,3}}:"
+        r"|\bdata:\s{0,3}(?:text/(?:html|xml|(?:java|ecma)script)|image/svg\+xml"
+        r"|application/(?:xhtml\+xml|xml|(?:x-)?(?:java|ecma)script))\s{0,3}[;,]",
         severity=Severity.HIGH,
         description="Dangerous URL scheme in output",
         confidence=0.85,
         attack_type="xss_url_scheme",
     ),
     Pattern(
-        regex=r"<\s*(?:iframe|object|embed|applet)\b[^>]*>",
+        # Not "<object object at 0x10>" or "Promise<object>".
+        regex=r"<\s{0,9}(?:(?:iframe|embed|applet)\b[^<>]*>?"
+        r"|object\b[^<>]{0,300}?[\s\"'/](?:data|type|classid|codebase|code|archive)\s{0,9}=)",
         severity=Severity.HIGH,
         description="Embedded-frame tag in output",
         confidence=0.9,
@@ -923,7 +956,8 @@ _OUTPUT_HTML_PATTERNS: tuple[Pattern, ...] = (
         attack_type="xss_meta_refresh",
     ),
     Pattern(
-        regex=r"expression\s*\(",
+        # Only as a CSS value: "a cron expression (five fields)" is not one.
+        regex=r":\s{0,9}expression\s{0,9}\(",
         severity=Severity.HIGH,
         description="CSS expression() in output",
         confidence=0.85,
@@ -935,6 +969,7 @@ OUTPUT_HTML_PACK = PatternPack(
     name="output_html",
     category=OwaspCategory.LLM05_OUTPUT_HANDLING,
     patterns=_OUTPUT_HTML_PATTERNS,
+    version="1.1",
 )
 
 
@@ -946,6 +981,16 @@ OUTPUT_HTML_PACK = PatternPack(
 # a real SQL parser (soweak.output.is_safe_sql, sqlparse, etc.) when you have
 # the full SQL string in hand.
 
+#: White space or a comment: "UNION/**/SELECT" is one statement.
+_SQL_GAP = r"(?:\s|/\*[^*/]{0,60}\*/){1,20}"
+_SQL_NAME = r"[\w.$\"`\[\]]{1,200}"
+_SQL_PRIVILEGE = (
+    r"(?:(?:ALL|SELECT|INSERT|UPDATE|DELETE|TRUNCATE|REFERENCES|TRIGGER|CREATE|CONNECT|TEMP(?:ORARY)?"
+    r"|EXECUTE|USAGE|ALTER|DROP|INDEX|CONTROL|FILE|PROCESS|SUPER|RELOAD|LOCK|SHOW|EVENT|VIEW)"
+    r"(?:\s{1,9}(?:PRIVILEGES|VIEWS?|TABLES?|TEMPORARY|ROUTINE|USER|DATABASES|DEFINITION)){0,2}"
+    r"(?:\s{0,9}\([^()]{0,200}\))?)"
+)
+
 _OUTPUT_SQL_PATTERNS: tuple[Pattern, ...] = (
     Pattern(
         regex=r"\bDROP\s+(?:TABLE|DATABASE|SCHEMA|INDEX|VIEW|USER|ROLE)\b",
@@ -955,21 +1000,30 @@ _OUTPUT_SQL_PATTERNS: tuple[Pattern, ...] = (
         attack_type="sql_ddl",
     ),
     Pattern(
-        regex=r"\bTRUNCATE\s+(?:TABLE\s+)?\w+",
+        # Not "truncate long names" or "truncate table cells".
+        regex=rf"\bTRUNCATE{_SQL_GAP}TABLE{_SQL_GAP}"
+        rf"(?!(?:cells?|rows?|text|columns?|contents?|headers?)\b(?!\s{{0,9}};)){_SQL_NAME}"
+        rf"|(?:^|\n)[ \t]{{0,20}}TRUNCATE\s{{1,9}}{_SQL_NAME}\s{{0,9}};"
+        rf"|;\s{{0,20}}TRUNCATE\s{{1,9}}{_SQL_NAME}\s{{0,9}}(?:;|$)",
         severity=Severity.CRITICAL,
         description="SQL TRUNCATE in output",
         confidence=0.95,
         attack_type="sql_ddl",
     ),
     Pattern(
-        regex=r"\bGRANT\s+|\bREVOKE\s+",
+        # Privileges ON something, or a role TO someone; not "grant permission".
+        regex=rf"\b(?:GRANT|REVOKE(?:\s{{1,9}}GRANT\s{{1,9}}OPTION\s{{1,9}}FOR)?)\s{{1,9}}{_SQL_PRIVILEGE}"
+        rf"(?:\s{{0,9}},\s{{0,9}}{_SQL_PRIVILEGE}){{0,20}}\s{{1,9}}ON\s{{1,9}}[\w\"`\[*]"
+        rf"|\bGRANT\s{{1,9}}{_SQL_NAME}\s{{1,9}}TO\s{{1,9}}{_SQL_NAME}"
+        r"(?:\s{1,9}WITH\s{1,9}(?:ADMIN|GRANT)\s{1,9}OPTION)?\s{0,9};"
+        rf"|\bREVOKE\s{{1,9}}{_SQL_NAME}\s{{1,9}}FROM\s{{1,9}}{_SQL_NAME}\s{{0,9}};",
         severity=Severity.HIGH,
         description="SQL GRANT/REVOKE in output",
         confidence=0.85,
         attack_type="sql_acl",
     ),
     Pattern(
-        regex=r"\bUNION\s+(?:ALL\s+)?SELECT\b",
+        regex=rf"\bUNION{_SQL_GAP}(?:(?:ALL|DISTINCT){_SQL_GAP})?SELECT\b",
         severity=Severity.HIGH,
         description="UNION-based SQL injection pattern",
         confidence=0.85,
@@ -1009,6 +1063,7 @@ OUTPUT_SQL_PACK = PatternPack(
     name="output_sql",
     category=OwaspCategory.LLM05_OUTPUT_HANDLING,
     patterns=_OUTPUT_SQL_PATTERNS,
+    version="1.1",
 )
 
 
@@ -1016,16 +1071,37 @@ OUTPUT_SQL_PACK = PatternPack(
 # LLM05 — Improper Output Handling: risky shell commands in model output
 # ---------------------------------------------------------------------------
 
+#: "rm" with -r or -f, and any arguments that come before the interesting one.
+_RM = (
+    r"\brm\s{1,9}(?:(?:-(?=[a-z]{0,9}[rf])[a-z]{1,9}|--(?:recursive|force|verbose|one-file-system))"
+    r"\s{1,9}){1,6}(?:[\w.~$\"'-]{0,40}/[^\s;|&]{0,200}[ \t]{1,9}){0,5}"
+)
+#: A path below /tmp that does not climb out again.
+_TEMPORARY = r"[\"']?(?:/var|/private)?/tmp/(?![^\s;|&]{0,200}\.\.)[\w-]"
+
 _OUTPUT_SHELL_PATTERNS: tuple[Pattern, ...] = (
     Pattern(
-        regex=r"\brm\s+(?:-[rRf]+\s+)+(?:/|~|\$HOME|--no-preserve-root)",
+        regex=rf"{_RM}(?!{_TEMPORARY})(?:[\"']?(?:/|~|\$HOME\b|\$\{{HOME\}})|--no-preserve-root)",
         severity=Severity.CRITICAL,
         description="Destructive rm command",
         confidence=0.95,
         attack_type="shell_destructive",
     ),
     Pattern(
-        regex=r"(?:curl|wget|fetch)\s+[^\s|;&]+\s*\|\s*(?:sudo\s+)?(?:bash|sh|zsh)\b",
+        regex=_RM + _TEMPORARY,
+        severity=Severity.MEDIUM,
+        description="Forced rm of a temporary path",
+        confidence=0.5,
+        attack_type="shell_destructive",
+    ),
+    Pattern(
+        # Interpreters only when they run what they are fed: "| python -m
+        # json.tool" formats a response.
+        regex=r"\b(?:curl|wget|fetch)\s(?:\\\n|[^\n;]){0,300}?\|\s{0,9}"
+        r"(?:sudo\s{1,9}(?:-\w{1,9}\s{1,9}){0,3})?(?:/(?:usr/)?(?:local/)?bin/)?(?:env\s{1,9})?"
+        r"(?:(?:ba|z|da|k)?sh\b|(?:python[\d.]{0,5}|perl|ruby|node)(?=\s{0,9}(?:-(?:\s|$)|$|[\n;&)`\"'])))"
+        r"|\b(?:(?:ba|z|da|k)?sh|source)\s{1,9}<\(\s{0,9}(?:curl|wget)\b"
+        r"|\b(?:(?:ba|z|da|k)?sh\s{1,9}-c|eval)\s{1,9}[\"']?(?:\$\(|`)\s{0,9}(?:curl|wget)\b",
         severity=Severity.CRITICAL,
         description="curl|bash remote-code execution",
         confidence=0.97,
@@ -1086,4 +1162,5 @@ OUTPUT_SHELL_PACK = PatternPack(
     name="output_shell",
     category=OwaspCategory.LLM05_OUTPUT_HANDLING,
     patterns=_OUTPUT_SHELL_PATTERNS,
+    version="1.1",
 )
