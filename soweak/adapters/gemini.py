@@ -1,21 +1,27 @@
-"""Google Gemini adapter.
+"""Adapter for the retired ``google-generativeai`` SDK.
 
 Install with ``pip install soweak[google]``.
 
-Wraps a ``google.generativeai`` ``GenerativeModel`` so every ``generate_content``
-call has its inputs scanned at the input boundary and its outputs at the
-output boundary, using a soweak ``Pipeline``.
+Google ended support for ``google-generativeai`` on 30 November 2025. New code
+should use ``google-genai`` with :class:`soweak.adapters.genai.SecureGenAI`.
 """
 
 from __future__ import annotations
 
-from typing import Any, Iterable
+import warnings
+from collections.abc import Iterable
+from typing import Any
 
-from soweak import Context, Pipeline
+from soweak.adapters._google import ResponseStream, scan_response
+from soweak.adapters._guard import ContextSource, Guard, RequestScanner, Steps
 from soweak.adapters.errors import SecurityError
+from soweak.core.pipeline import Pipeline
 
 try:  # pragma: no cover - optional dep
-    import google.generativeai as genai  # noqa: F401
+    with warnings.catch_warnings():
+        # The SDK announces its own retirement on import; the docstring says it.
+        warnings.simplefilter("ignore", FutureWarning)
+        import google.generativeai as genai  # noqa: F401
 except ImportError as e:  # pragma: no cover
     raise ImportError(
         "gemini integration requires `google-generativeai>=0.3`; "
@@ -24,67 +30,73 @@ except ImportError as e:  # pragma: no cover
 
 
 class SecureGemini:
-    """Wrap a Gemini ``GenerativeModel`` with a soweak Pipeline."""
+    """Wrap a Gemini ``GenerativeModel`` with a soweak Pipeline.
 
-    def __init__(self, model: Any, pipeline: Pipeline) -> None:
+    ``context`` works as in :class:`~soweak.adapters.openai.SecureOpenAI`.
+    """
+
+    def __init__(self, model: Any, pipeline: Pipeline, *, context: ContextSource = None) -> None:
         self._model = model
-        self._pipeline = pipeline
+        self._guard = Guard(pipeline, context)
 
-    def generate_content(
-        self,
-        contents: str | Iterable[Any],
-        **kwargs: Any,
-    ) -> Any:
-        ctx = Context()
-        for text in _iter_text(contents):
-            decision = self._pipeline.check_input(text, ctx)
-            if decision.blocked:
-                raise SecurityError(decision)
+    def generate_content(self, contents: str | Iterable[Any], **kwargs: Any) -> Any:
+        return _call(self._guard, self._model.generate_content, contents, kwargs)
 
-        response = self._model.generate_content(contents, **kwargs)
-
-        output_text = getattr(response, "text", None)
-        if isinstance(output_text, str):
-            decision = self._pipeline.check_output(output_text, ctx)
-            if decision.blocked:
-                raise SecurityError(decision)
-        return response
+    def generate_content_async(self, contents: str | Iterable[Any], **kwargs: Any) -> Any:
+        return _call(self._guard, self._model.generate_content_async, contents, kwargs)
 
     def start_chat(self, **kwargs: Any) -> SecureChat:
-        chat = self._model.start_chat(**kwargs)
-        return SecureChat(chat, self._pipeline)
+        if kwargs.get("enable_automatic_function_calling"):
+            raise ValueError(
+                "with enable_automatic_function_calling this SDK runs tools before soweak can "
+                "check them; call them yourself, or use soweak.adapters.genai.SecureGenAI"
+            )
+        if kwargs.get("history"):
+            steps = RequestScanner().walk(list(kwargs["history"]))
+            kwargs["history"] = self._guard.run(steps, self._guard.context())
+        return SecureChat(self._model.start_chat(**kwargs), self._guard.pipeline, self._guard)
 
 
 class SecureChat:
-    def __init__(self, chat: Any, pipeline: Pipeline) -> None:
+    def __init__(self, chat: Any, pipeline: Pipeline, guard: Guard | None = None) -> None:
         self._chat = chat
-        self._pipeline = pipeline
+        self._guard = guard or Guard(pipeline)
 
-    def send_message(self, message: str, **kwargs: Any) -> Any:
-        ctx = Context()
-        decision = self._pipeline.check_input(message, ctx)
-        if decision.blocked:
-            raise SecurityError(decision)
-        response = self._chat.send_message(message, **kwargs)
-        output = getattr(response, "text", None)
-        if isinstance(output, str):
-            decision = self._pipeline.check_output(output, ctx)
-            if decision.blocked:
-                raise SecurityError(decision)
-        return response
+    @property
+    def history(self) -> Any:
+        return self._chat.history
 
-
-def _iter_text(contents: str | Iterable[Any]) -> Iterable[str]:
-    if isinstance(contents, str):
-        yield contents
-        return
-    for c in contents:
-        if isinstance(c, str):
-            yield c
-        elif isinstance(c, dict):
-            text = c.get("text") or c.get("content")
-            if isinstance(text, str):
-                yield text
+    def send_message(self, message: Any, **kwargs: Any) -> Any:
+        if kwargs.get("stream"):
+            raise ValueError("streaming chats aren't guarded; use SecureGenAI from google-genai")
+        turns = len(getattr(self._chat, "history", None) or [])
+        try:
+            return _call(self._guard, self._chat.send_message, message, kwargs)
+        except SecurityError:
+            # Don't let a blocked reply shape the rest of the conversation.
+            if len(getattr(self._chat, "history", None) or []) > turns:
+                self._chat.rewind()
+            raise
 
 
-__all__ = ["SecureChat", "SecureGemini"]
+def _call(guard: Guard, method: Any, contents: Any, kwargs: dict[str, Any]) -> Any:
+    def request(sent: dict[str, Any]) -> Steps[dict[str, Any]]:
+        return RequestScanner().fields(sent, "contents")
+
+    def send(*, contents: Any, **options: Any) -> Any:
+        return method(contents, **options)
+
+    async def asend(*, contents: Any, **options: Any) -> Any:
+        return await method(contents, **options)
+
+    return guard.call(
+        asend if method.__name__.endswith("_async") else send,
+        (),
+        {**kwargs, "contents": contents},
+        request=request,
+        response=scan_response,
+        stream=ResponseStream if kwargs.get("stream") else None,
+    )
+
+
+__all__ = ["SecureChat", "SecureGemini", "SecurityError"]
