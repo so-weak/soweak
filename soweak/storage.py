@@ -420,6 +420,10 @@ class SqliteWindowStore(WindowStore):
             pass
 
 
+#: Stores that never wait on I/O. Async code calls any other store in a thread.
+IN_MEMORY_STORES = (InMemoryCounterStore, InMemoryWindowStore)
+
+
 __all__ = [
     "CounterStore",
     "InMemoryCounterStore",
