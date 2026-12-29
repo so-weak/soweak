@@ -15,7 +15,15 @@ from numbers import Number
 from typing import Any
 from uuid import UUID
 
-from soweak.adapters._guard import ContextSource, Guard, RequestScanner, Steps, refuse, tool_call
+from soweak.adapters._guard import (
+    ContextSource,
+    Guard,
+    RequestScanner,
+    Steps,
+    refuse,
+    require_version,
+    tool_call,
+)
 from soweak.adapters.errors import SecurityError
 from soweak.core.content import (
     CannotRewrite,
@@ -35,9 +43,11 @@ try:  # pragma: no cover - optional dep
     from langchain_core.runnables import RunnableLambda
 except ImportError as e:  # pragma: no cover
     raise ImportError(
-        "langchain integration requires `langchain-core`; "
+        "langchain integration requires `langchain-core>=0.3`; "
         "install with: pip install soweak[langchain]"
     ) from e
+
+require_version("langchain-core", "0.3", extra="langchain")
 
 _PLACEHOLDER = "[REDACTED]"
 
