@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -356,3 +357,38 @@ def test_default_enforcer_registry():
         "redact",
         "threshold",
     }
+
+
+def _with_pack(pack: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "version": 1,
+        "rules": [
+            {
+                "boundary": "input",
+                "detectors": [{"type": "pattern_match", "pack": pack}],
+                "enforcer": {"type": "block"},
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize("normalize", [True, False])
+def test_inline_pack_can_ask_for_disguises_to_be_undone(normalize: bool) -> None:
+    pack = {"patterns": [{"regex": "secret plan", "severity": "high"}], "normalize": normalize}
+    policy = build_policy(_with_pack(pack))
+    assert Pipeline(policy).check_input("the sec\u200bret plan").blocked is normalize
+
+
+@pytest.mark.parametrize(
+    "pack, name",
+    [
+        ({"pattern": [{"regex": "x"}]}, "pattern"),
+        ({"patterns": [{"regex": "x", "severty": "high"}]}, "severty"),
+        ({"patterns": []}, "patterns"),
+        ({"name": "mine"}, "patterns"),
+        ({"patterns": [{"regex": "x"}], "normalize": "false"}, "normalize"),
+    ],
+)
+def test_inline_pack_with_a_mistake_is_an_error(pack: dict[str, Any], name: str) -> None:
+    with pytest.raises(ValueError, match=name):
+        build_policy(_with_pack(pack))

@@ -148,17 +148,26 @@ def _pattern_pack(spec: Any) -> PatternPack:
     """Build a :class:`PatternPack` from a mapping (for inline custom packs)."""
     if not isinstance(spec, Mapping):
         raise ValueError("pack must be a mapping")
+    _reject_unknown_keys("pack", spec, _PACK_KEYS)
+    patterns = spec.get("patterns")
+    if not isinstance(patterns, (list, tuple)) or not patterns:
+        raise ValueError("pack.patterns must be a non-empty list")
+    normalize = spec.get("normalize", False)
+    if not isinstance(normalize, bool):
+        raise ValueError(f"pack.normalize must be true or false, got {normalize!r}")
     return PatternPack(
         name=spec.get("name", "custom"),
         category=OwaspCategory(spec.get("category", "LLM01")),
-        patterns=tuple(_pattern(i, p) for i, p in enumerate(spec.get("patterns", []))),
-        version=spec.get("version", "1.0"),
+        patterns=tuple(_pattern(i, p) for i, p in enumerate(patterns)),
+        version=str(spec.get("version", "1.0")),
+        normalize=normalize,
     )
 
 
 def _pattern(index: int, spec: Any) -> Pattern:
     if not isinstance(spec, Mapping):
         raise ValueError(f"patterns[{index}] must be a mapping")
+    _reject_unknown_keys(f"patterns[{index}]", spec, _PATTERN_KEYS)
     if "regex" not in spec:
         raise ValueError(f"patterns[{index}] missing 'regex'")
     try:
@@ -251,6 +260,8 @@ SUPPORTED_VERSIONS: tuple[int, ...] = (1,)
 
 _POLICY_KEYS = ("version", "description", "rules")
 _RULE_KEYS = ("name", "description", "boundary", "detectors", "enforcer")
+_PACK_KEYS = ("name", "description", "category", "version", "patterns", "normalize")
+_PATTERN_KEYS = ("regex", "severity", "description", "confidence", "attack_type")
 
 
 def _reject_unknown_keys(path: str, spec: Mapping[str, Any], known: tuple[str, ...]) -> None:
