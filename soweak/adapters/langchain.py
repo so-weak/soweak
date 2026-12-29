@@ -108,9 +108,7 @@ class _Text(RequestScanner):
 
 
 def _documents(documents: list[Any]) -> Steps[list[Any]]:
-    decision = yield Payload(
-        Boundary.RETRIEVAL, text=join_documents(documents), raw=documents
-    )
+    decision = yield Payload(Boundary.RETRIEVAL, text=join_documents(documents), raw=documents)
     new: list[Any] = decision.payload.raw
     return new
 
@@ -191,9 +189,7 @@ class SoweakCallbackHandler(BaseCallbackHandler):
                 for call in getattr(message, "tool_calls", None) or []:
                     self._check_tool(call["name"], call["args"], ctx)
 
-    def on_tool_start(
-        self, serialized: dict[str, Any], input_str: str, **kwargs: Any
-    ) -> None:
+    def on_tool_start(self, serialized: dict[str, Any], input_str: str, **kwargs: Any) -> None:
         name = kwargs.get("name") or (serialized or {}).get("name") or "tool"
         arguments = kwargs.get("inputs") or {"input": input_str}
         self._check_tool(name, arguments, self._guard.context())

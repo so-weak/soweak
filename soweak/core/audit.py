@@ -13,6 +13,7 @@ Sinks that hold OS resources implement context-manager protocol; call
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import threading
 from abc import ABC, abstractmethod
@@ -99,8 +100,7 @@ class AuditLog(ABC):
     """
 
     @abstractmethod
-    def record(self, event: AuditEvent) -> None:
-        ...
+    def record(self, event: AuditEvent) -> None: ...
 
     async def arecord(self, event: AuditEvent) -> None:
         """Async variant of :meth:`record`.
@@ -111,7 +111,7 @@ class AuditLog(ABC):
         """
         await asyncio.get_running_loop().run_in_executor(None, self.record, event)
 
-    def close(self) -> None:
+    def close(self) -> None:  # noqa: B027 - optional to override
         """Release any held resources. Default: no-op."""
 
     def __enter__(self) -> AuditLog:
@@ -187,7 +187,5 @@ class JsonLinesAuditLog(AuditLog):
                     self._fh = None
 
     def __del__(self) -> None:
-        try:
+        with contextlib.suppress(Exception):
             self.close()
-        except Exception:
-            pass

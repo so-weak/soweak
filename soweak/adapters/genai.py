@@ -46,9 +46,7 @@ class SecureGenAI(Forwarding):
 
     _forward = frozenset({"batches", "caches", "close", "files", "operations", "tunings"})
 
-    def __init__(
-        self, client: Any, pipeline: Pipeline, *, context: ContextSource = None
-    ) -> None:
+    def __init__(self, client: Any, pipeline: Pipeline, *, context: ContextSource = None) -> None:
         self._raw = client
         guard = Guard(pipeline, context)
         self.models = _Models(client.models, guard)

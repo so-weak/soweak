@@ -29,7 +29,6 @@ from soweak.detectors import (
     prompt_injection_detector,
 )
 
-
 # ---------------------------------------------------------------------------
 # Shared fixtures
 # ---------------------------------------------------------------------------
@@ -390,8 +389,6 @@ def test_langchain_callback_handler_blocks_on_canary_output(pipeline: Pipeline) 
     from soweak.adapters.langchain import SoweakCallbackHandler
 
     handler = SoweakCallbackHandler(pipeline)
-    fake_response = SimpleNamespace(
-        generations=[[SimpleNamespace(text=f"leaked {CANARY}")]]
-    )
+    fake_response = SimpleNamespace(generations=[[SimpleNamespace(text=f"leaked {CANARY}")]])
     with pytest.raises(SecurityError):
         handler.on_llm_end(fake_response)

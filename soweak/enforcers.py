@@ -7,10 +7,9 @@ redact, transform, require approval, or block.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
-from typing import Callable
 
-from soweak.core.detector import Signal
 from soweak.core.content import (
     document_text,
     join_documents,
@@ -18,6 +17,7 @@ from soweak.core.content import (
     render_tool_call,
     with_document_text,
 )
+from soweak.core.detector import Signal
 from soweak.core.enforcer import Action, Decision, Enforcer
 from soweak.core.types import Boundary, Context, Payload, Severity
 
@@ -63,19 +63,14 @@ class BlockEnforcer(Enforcer):
     def name(self) -> str:
         return self._name
 
-    def decide(
-        self, payload: Payload, signals: list[Signal], ctx: Context
-    ) -> Decision:
+    def decide(self, payload: Payload, signals: list[Signal], ctx: Context) -> Decision:
         max_sev = _max_severity(signals)
         if max_sev is not None and max_sev >= self._min_severity:
             return Decision(
                 action=Action.BLOCK,
                 payload=payload,
                 signals=list(signals),
-                reason=(
-                    f"max severity {max_sev.label} "
-                    f">= {self._min_severity.label}"
-                ),
+                reason=(f"max severity {max_sev.label} " f">= {self._min_severity.label}"),
             )
         if signals:
             return Decision(Action.WARN, payload, list(signals))
@@ -151,7 +146,7 @@ class RedactEnforcer(Enforcer):
                 offset += len(text) + 2
         documents = [
             with_document_text(doc, self._replace(text, doc_spans))
-            for doc, text, doc_spans in zip(payload.raw, texts, spans)
+            for doc, text, doc_spans in zip(payload.raw, texts, spans, strict=True)
         ]
         return replace(payload, text=join_documents(documents), raw=documents)
 
@@ -182,9 +177,7 @@ class LogOnlyEnforcer(Enforcer):
     def name(self) -> str:
         return self._name
 
-    def decide(
-        self, payload: Payload, signals: list[Signal], ctx: Context
-    ) -> Decision:
+    def decide(self, payload: Payload, signals: list[Signal], ctx: Context) -> Decision:
         action = Action.WARN if signals else Action.ALLOW
         return Decision(action, payload, list(signals))
 
@@ -213,9 +206,7 @@ class ThresholdEnforcer(Enforcer):
     def name(self) -> str:
         return self._name
 
-    def decide(
-        self, payload: Payload, signals: list[Signal], ctx: Context
-    ) -> Decision:
+    def decide(self, payload: Payload, signals: list[Signal], ctx: Context) -> Decision:
         score = sum(s.severity.weight * s.confidence for s in signals)
         if score >= self._block_at:
             return Decision(
@@ -233,9 +224,7 @@ class ThresholdEnforcer(Enforcer):
                 reason=f"score {score:.2f} >= warn_at {self._warn_at}",
                 metadata={"score": score},
             )
-        return Decision(
-            Action.ALLOW, payload, list(signals), metadata={"score": score}
-        )
+        return Decision(Action.ALLOW, payload, list(signals), metadata={"score": score})
 
 
 class TransformEnforcer(Enforcer):
@@ -253,9 +242,7 @@ class TransformEnforcer(Enforcer):
     def name(self) -> str:
         return self._name
 
-    def decide(
-        self, payload: Payload, signals: list[Signal], ctx: Context
-    ) -> Decision:
+    def decide(self, payload: Payload, signals: list[Signal], ctx: Context) -> Decision:
         if payload.boundary is Boundary.RETRIEVAL and isinstance(payload.raw, list):
             documents = [
                 with_document_text(d, self._transform(document_text(d))) for d in payload.raw

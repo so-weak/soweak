@@ -14,7 +14,7 @@ import inspect
 import json
 from collections.abc import AsyncIterator, Callable, Generator, Iterator
 from dataclasses import replace
-from typing import Any, Protocol, TypeVar, Union
+from typing import Any, Protocol, TypeVar
 
 from soweak.adapters.errors import SecurityError
 from soweak.agent import current_context
@@ -25,7 +25,7 @@ from soweak.core.types import Boundary, Context, Payload
 
 T = TypeVar("T")
 Steps = Generator[Payload, Decision, T]
-ContextSource = Union[Context, Callable[[], Context], None]
+ContextSource = Context | Callable[[], Context] | None
 
 
 class ToolAborted(BaseException):
@@ -241,13 +241,13 @@ class RequestScanner:
                     if new is not item:
                         changed[key] = new
             return {**plain, **changed} if changed else value
-        if isinstance(plain, (list, tuple)) or isinstance(plain, Iterator):
+        if isinstance(plain, (list, tuple, Iterator)):
             items = list(plain)
             new_items = []
             for item in items:
                 new_items.append((yield from self.walk(item, every_key)))
             same = isinstance(plain, (list, tuple)) and all(
-                a is b for a, b in zip(items, new_items)
+                a is b for a, b in zip(items, new_items, strict=True)
             )
             return value if same else new_items
         return value
@@ -295,9 +295,7 @@ def tool_call(name: str, arguments: Any) -> Steps[Any]:
     if not isinstance(parsed, dict):
         parsed = {"_raw": arguments}
     text = render_tool_call(name, parsed)
-    decision = yield Payload(
-        Boundary.TOOL_CALL, text=text, raw={"tool": name, "arguments": parsed}
-    )
+    decision = yield Payload(Boundary.TOOL_CALL, text=text, raw={"tool": name, "arguments": parsed})
     if decision.payload.text == text:
         return arguments
     new = decision.payload.raw["arguments"]

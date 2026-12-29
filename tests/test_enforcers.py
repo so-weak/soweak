@@ -20,7 +20,9 @@ from soweak import (
 )
 
 
-def _sig(severity: Severity, span: tuple[int, int] | None = None, confidence: float = 1.0) -> Signal:
+def _sig(
+    severity: Severity, span: tuple[int, int] | None = None, confidence: float = 1.0
+) -> Signal:
     return Signal(
         detector="test",
         category=OwaspCategory.LLM01_PROMPT_INJECTION,

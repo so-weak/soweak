@@ -39,9 +39,7 @@ class Decision:
     # ----- factories -----
 
     @classmethod
-    def allow(
-        cls, payload: Payload, signals: list[Signal] | None = None
-    ) -> Decision:
+    def allow(cls, payload: Payload, signals: list[Signal] | None = None) -> Decision:
         return cls(Action.ALLOW, payload, list(signals or []))
 
     @classmethod
@@ -102,16 +100,12 @@ class Enforcer(ABC):
 
     @property
     @abstractmethod
-    def name(self) -> str:
-        ...
+    def name(self) -> str: ...
 
     @abstractmethod
-    def decide(self, payload: Payload, signals: list[Signal], ctx: Context) -> Decision:
-        ...
+    def decide(self, payload: Payload, signals: list[Signal], ctx: Context) -> Decision: ...
 
-    async def adecide(
-        self, payload: Payload, signals: list[Signal], ctx: Context
-    ) -> Decision:
+    async def adecide(self, payload: Payload, signals: list[Signal], ctx: Context) -> Decision:
         """Async variant of :meth:`decide`.
 
         Default implementation delegates to the sync ``decide`` so existing

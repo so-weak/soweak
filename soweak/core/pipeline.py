@@ -28,7 +28,6 @@ from soweak.core.enforcer import Action, Decision
 from soweak.core.policy import Policy
 from soweak.core.types import Boundary, Context, Payload
 
-
 #: Weakest to strongest. A pipeline run reports the strongest action any rule took.
 _ACTION_RANK: dict[Action, int] = {
     Action.ALLOW: 0,
@@ -205,14 +204,10 @@ class Pipeline:
 
     # ----- ergonomic helpers -------------------------------------------------
 
-    def check_input(
-        self, text: str, ctx: Context | None = None, **metadata: Any
-    ) -> Decision:
+    def check_input(self, text: str, ctx: Context | None = None, **metadata: Any) -> Decision:
         return self.run(Payload(Boundary.INPUT, text=text, metadata=metadata), ctx)
 
-    def check_output(
-        self, text: str, ctx: Context | None = None, **metadata: Any
-    ) -> Decision:
+    def check_output(self, text: str, ctx: Context | None = None, **metadata: Any) -> Decision:
         return self.run(Payload(Boundary.OUTPUT, text=text, metadata=metadata), ctx)
 
     def check_retrieval(

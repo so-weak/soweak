@@ -334,7 +334,9 @@ def test_long_streams_are_not_rescanned_from_the_start() -> None:
         .build()
     )
     text = f"key {SECRET} then " + "lorem ipsum dolor " * 5000
-    out = "".join(StreamingPipeline(pipeline).guard_sync(text[i : i + 50] for i in range(0, len(text), 50)))
+    out = "".join(
+        StreamingPipeline(pipeline).guard_sync(text[i : i + 50] for i in range(0, len(text), 50))
+    )
     assert out == text.replace(SECRET, "[REDACTED]")
     assert detector.scanned < 40 * len(text)  # rescanning everything would be ~225x
     assert detector.last == text  # the closing scan still sees the complete output
@@ -342,7 +344,9 @@ def test_long_streams_are_not_rescanned_from_the_start() -> None:
 
 def test_intermediate_stream_scans_are_marked_partial() -> None:
     detector = _CountingDetector()
-    pipeline = Pipeline(PolicyBuilder().on_stream().detect(detector).enforce(BlockEnforcer()).build())
+    pipeline = Pipeline(
+        PolicyBuilder().on_stream().detect(detector).enforce(BlockEnforcer()).build()
+    )
     list(StreamingPipeline(pipeline, scan_every_chars=3).guard_sync(iter(["abc", "def", "g"])))
     assert detector.partial == [True, True, False]
 
@@ -436,7 +440,10 @@ def _tool_redactor() -> Pipeline:
 def test_tool_call_redaction_rewrites_the_arguments() -> None:
     arguments = {"to": "bob", "body": {"lines": [f"key {SECRET}", 3]}}
     decision = _tool_redactor().check_tool_call("send", arguments)
-    assert decision.payload.raw["arguments"] == {"to": "bob", "body": {"lines": ["key [REDACTED]", 3]}}
+    assert decision.payload.raw["arguments"] == {
+        "to": "bob",
+        "body": {"lines": ["key [REDACTED]", 3]},
+    }
     assert arguments["body"]["lines"][0] == f"key {SECRET}"
 
 

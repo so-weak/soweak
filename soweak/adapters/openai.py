@@ -85,9 +85,7 @@ class SecureOpenAI(Forwarding):
         }
     )
 
-    def __init__(
-        self, client: Any, pipeline: Pipeline, *, context: ContextSource = None
-    ) -> None:
+    def __init__(self, client: Any, pipeline: Pipeline, *, context: ContextSource = None) -> None:
         self._raw = client
         self._guard = Guard(pipeline, context)
         self.chat = _Chat(client.chat, self._guard)
@@ -157,9 +155,9 @@ class _Completions(Forwarding):
 def _scan_completion(response: Any) -> Steps[Any]:
     for choice in getattr(response, "choices", None) or []:
         message = getattr(choice, "message", None)
-        if (yield from output_text(message, "content", "refusal")):
-            if message is not None and getattr(message, "parsed", None) is not None:
-                message.parsed = None  # built from the text before redaction
+        redacted = yield from output_text(message, "content", "refusal")
+        if redacted and message is not None and getattr(message, "parsed", None) is not None:
+            message.parsed = None  # built from the text before redaction
         calls = [getattr(c, "function", None) for c in getattr(message, "tool_calls", None) or []]
         for function in [*calls, getattr(message, "function_call", None)]:
             if function is not None:
@@ -291,9 +289,9 @@ def _scan_item(item: Any) -> Steps[Any]:
         item.input = yield from tool_call(item.name, item.input)
     yield from output_text(item, "code")
     for part in [*(getattr(item, "content", None) or []), *(getattr(item, "summary", None) or [])]:
-        if (yield from output_text(part, "text", "refusal")):
-            if getattr(part, "parsed", None) is not None:
-                part.parsed = None
+        redacted = yield from output_text(part, "text", "refusal")
+        if redacted and getattr(part, "parsed", None) is not None:
+            part.parsed = None
     return item
 
 

@@ -30,9 +30,9 @@ def scan_response(response: Any) -> Steps[Any]:
     if getattr(response, "candidates", None) is None:
         yield from output_text(response, "text")
     for _, part in parts:
-        if (yield from output_text(part, "text")):
-            if getattr(response, "parsed", None) is not None:
-                response.parsed = None  # built from the text before redaction
+        redacted = yield from output_text(part, "text")
+        if redacted and getattr(response, "parsed", None) is not None:
+            response.parsed = None  # built from the text before redaction
         yield from _scan_function_call(part)
     return response
 

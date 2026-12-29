@@ -142,9 +142,9 @@ def _scan_message(response: Any) -> Steps[Any]:
     for block in getattr(response, "content", None) or []:
         # A redacted thinking block no longer matches its signature, so the API
         # rejects it if it is sent back. That is safer than showing the secret.
-        if (yield from output_text(block, "text", "thinking")):
-            if getattr(block, "parsed_output", None) is not None:
-                block.parsed_output = None
+        redacted = yield from output_text(block, "text", "thinking")
+        if redacted and getattr(block, "parsed_output", None) is not None:
+            block.parsed_output = None
         if _is_tool_use(block):
             block.input = yield from tool_call(block.name, block.input)
     return response

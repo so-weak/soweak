@@ -547,9 +547,7 @@ def test_anthropic_stream_redacts_text(pipeline: Pipeline) -> None:
 
 
 async def test_async_anthropic_stream_blocks_tool_use(pipeline: Pipeline) -> None:
-    deltas = [
-        {"type": "input_json_delta", "partial_json": p} for p in ('{"cmd": "rm', ' -rf /"}')
-    ]
+    deltas = [{"type": "input_json_delta", "partial_json": p} for p in ('{"cmd": "rm', ' -rf /"}')]
     block = {"type": "tool_use", "id": "t", "name": "sh", "input": {}}
     wire = Wire(_anthropic_stream(block, deltas))
     seen: list[Any] = []
@@ -698,7 +696,10 @@ async def test_langchain_handler_really_stops_the_model_call(pipeline: Pipeline)
         async for _ in llm.astream(INJECTION):
             pass
 
-    checks: list[Callable[[], Any]] = [lambda: llm.invoke(INJECTION), lambda: list(llm.stream(INJECTION))]
+    checks: list[Callable[[], Any]] = [
+        lambda: llm.invoke(INJECTION),
+        lambda: list(llm.stream(INJECTION)),
+    ]
     for check in checks:
         with pytest.raises(SecurityError):
             check()

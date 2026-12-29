@@ -43,10 +43,26 @@ Quick start::
 
 import logging as _logging
 
-# Library logger: callers configure handlers as they see fit. Default
-# is silent (NullHandler) per library best practice.
-_logging.getLogger(__name__).addHandler(_logging.NullHandler())
-
+from soweak.adapters.errors import SecurityError
+from soweak.agent import (
+    ApprovalRequired,
+    ToolCall,
+    ToolCallEvent,
+    authorize,
+    current_context,
+    guarded_tool,
+)
+from soweak.budget import (
+    Budget,
+    BudgetEnforcer,
+    BudgetExceededError,
+    CostBudget,
+    ModelPricing,
+    RateLimitEnforcer,
+    RateLimiter,
+    TokenBudget,
+)
+from soweak.config import build_policy, load_policy
 from soweak.core import (
     Action,
     AuditEvent,
@@ -68,7 +84,10 @@ from soweak.core import (
     Signal,
     StreamingPipeline,
 )
-from soweak.adapters.errors import SecurityError
+from soweak.embeddings import (
+    EmbeddingGroundingDetector,
+    cosine_similarity,
+)
 from soweak.enforcers import (
     BlockEnforcer,
     LogOnlyEnforcer,
@@ -76,29 +95,22 @@ from soweak.enforcers import (
     ThresholdEnforcer,
     TransformEnforcer,
 )
+from soweak.grounding import (
+    CitationRequiredDetector,
+    GroundingDetector,
+)
+from soweak.ml import MLClassifierDetector
 from soweak.output import (
     URLAllowlist,
     html_sanitizer_enforcer,
     is_safe_sql,
     sanitize_html,
 )
-from soweak.agent import (
-    ApprovalRequired,
-    ToolCall,
-    ToolCallEvent,
-    authorize,
-    current_context,
-    guarded_tool,
-)
-from soweak.budget import (
-    Budget,
-    BudgetEnforcer,
-    BudgetExceededError,
-    CostBudget,
-    ModelPricing,
-    RateLimitEnforcer,
-    RateLimiter,
-    TokenBudget,
+from soweak.rag import (
+    IndirectInjectionDetector,
+    ProvenanceDetector,
+    RetrievalAnomalyDetector,
+    TenantIsolationDetector,
 )
 from soweak.storage import (
     CounterStore,
@@ -109,22 +121,10 @@ from soweak.storage import (
     WindowStore,
 )
 from soweak.streaming import RepetitionDetector
-from soweak.ml import MLClassifierDetector
-from soweak.embeddings import (
-    EmbeddingGroundingDetector,
-    cosine_similarity,
-)
-from soweak.config import build_policy, load_policy
-from soweak.rag import (
-    IndirectInjectionDetector,
-    ProvenanceDetector,
-    RetrievalAnomalyDetector,
-    TenantIsolationDetector,
-)
-from soweak.grounding import (
-    CitationRequiredDetector,
-    GroundingDetector,
-)
+
+# Library logger: callers configure handlers as they see fit. Default
+# is silent (NullHandler) per library best practice.
+_logging.getLogger(__name__).addHandler(_logging.NullHandler())
 
 __version__ = "3.12.0"
 
