@@ -23,6 +23,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import IO, Any
 
+from soweak.core.content import iter_strings, map_strings
 from soweak.core.detector import Signal
 from soweak.core.enforcer import Decision
 from soweak.core.types import Boundary
@@ -80,13 +81,27 @@ def _signal_to_dict(s: Signal, record_matched_text: bool = True) -> dict[str, An
     d["matched_text"] = None
     # Length only: a hash of a low-entropy value such as an SSN is reversible.
     d["matched_length"] = len(s.matched_text)
-    d["message"] = _withhold(d["message"], s.matched_text)
-    d["metadata"] = {k: _withhold(v, s.matched_text) for k, v in d["metadata"].items()}
+    # A detector may also have copied part of the match into its metadata.
+    details = {k: v for k, v in d["metadata"].items() if k not in _LABELS}
+    copies = {
+        text
+        for text in iter_strings(details)
+        if len(text) >= 4 and (text in s.matched_text or s.matched_text in text)
+    }
+    secrets = sorted({s.matched_text, *copies}, key=len, reverse=True)
+
+    def withhold(text: str) -> str:
+        for secret in secrets:
+            text = text.replace(secret, "[withheld]")
+        return text
+
+    d["message"] = withhold(d["message"])
+    d["metadata"].update(map_strings(details, withhold))
     return d
 
 
-def _withhold(value: Any, secret: str) -> Any:
-    return value.replace(secret, "[withheld]") if isinstance(value, str) else value
+#: Metadata that names the rule, not the text it matched.
+_LABELS = frozenset({"attack_type", "pattern"})
 
 
 class AuditLog(ABC):

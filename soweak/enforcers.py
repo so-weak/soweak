@@ -7,11 +7,14 @@ redact, transform, require approval, or block.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from dataclasses import replace
 
 from soweak.core.content import (
+    CannotRewrite,
     document_text,
+    iter_strings,
     join_documents,
     map_strings,
     render_tool_call,
@@ -144,25 +147,30 @@ class RedactEnforcer(Enforcer):
                 if lo < hi:
                     spans[i].append((lo, hi))
                 offset += len(text) + 2
-        documents = [
-            with_document_text(doc, self._replace(text, doc_spans))
-            for doc, text, doc_spans in zip(payload.raw, texts, spans, strict=True)
-        ]
+        try:
+            documents = [
+                with_document_text(doc, self._replace(text, doc_spans))
+                for doc, text, doc_spans in zip(payload.raw, texts, spans, strict=True)
+            ]
+        except CannotRewrite:
+            return None
         return replace(payload, text=join_documents(documents), raw=documents)
 
     def _redact_arguments(self, payload: Payload, signals: list[Signal]) -> Payload | None:
         # Spans refer to the rendered call, so match the arguments by value.
-        # Longest first: a short match may be part of a longer one.
-        values = sorted({s.matched_text for s in signals if s.matched_text}, key=len, reverse=True)
+        values = {s.matched_text or payload.text[slice(*s.span)] for s in signals if s.span}
+        original = payload.raw.get("arguments")
+        strings = list(iter_strings(original))
+        if any(not value or not any(value in text for text in strings) for value in values):
+            return None
 
         def scrub(text: str) -> str:
-            for value in values:
-                text = text.replace(value, self._placeholder)
-            return text
+            spans = [m.span() for v in values for m in re.finditer(re.escape(v), text)]
+            return self._replace(text, spans)
 
-        arguments = map_strings(payload.raw.get("arguments"), scrub)
+        arguments = map_strings(original, scrub)
         text = render_tool_call(str(payload.raw.get("tool")), arguments)
-        if not values or any(value in text for value in values):
+        if any(value in text for value in values):
             return None
         return replace(payload, text=text, raw={**payload.raw, "arguments": arguments})
 
@@ -228,7 +236,12 @@ class ThresholdEnforcer(Enforcer):
 
 
 class TransformEnforcer(Enforcer):
-    """Apply a caller-supplied function to the payload text."""
+    """Apply a caller-supplied function to the payload text.
+
+    For retrieved documents and tool calls it is applied to the text of each
+    document and to every string argument; read them from
+    ``decision.payload.raw``. BLOCK if a document can't be rewritten.
+    """
 
     def __init__(
         self,
@@ -244,10 +257,17 @@ class TransformEnforcer(Enforcer):
 
     def decide(self, payload: Payload, signals: list[Signal], ctx: Context) -> Decision:
         if payload.boundary is Boundary.RETRIEVAL and isinstance(payload.raw, list):
-            documents = [
-                with_document_text(d, self._transform(document_text(d))) for d in payload.raw
-            ]
+            try:
+                documents = [
+                    with_document_text(d, self._transform(document_text(d))) for d in payload.raw
+                ]
+            except CannotRewrite as e:
+                return Decision.block(payload, signals, reason=f"could not transform: {e}")
             new_payload = replace(payload, text=join_documents(documents), raw=documents)
+        elif payload.boundary is Boundary.TOOL_CALL and isinstance(payload.raw, dict):
+            arguments = map_strings(payload.raw.get("arguments"), self._transform)
+            text = render_tool_call(str(payload.raw.get("tool")), arguments)
+            new_payload = replace(payload, text=text, raw={**payload.raw, "arguments": arguments})
         else:
             new_payload = replace(payload, text=self._transform(payload.text))
         return Decision(

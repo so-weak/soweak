@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Callable
+import dataclasses
+from collections.abc import Callable, Iterator
 from typing import Any
 
 _TEXT_KEYS = ("text", "page_content", "content", "body")
 _TEXT_ATTRS = ("page_content", "text")
+
+
+class CannotRewrite(ValueError):
+    """New text can't be stored in a caller's object, such as a read-only one."""
 
 
 def document_text(doc: Any) -> str:
@@ -26,7 +31,10 @@ def document_text(doc: Any) -> str:
 
 
 def with_document_text(doc: Any, text: str) -> Any:
-    """A copy of ``doc`` carrying ``text``; the original is left untouched."""
+    """A copy of ``doc`` carrying ``text``; the original is left untouched.
+
+    Raises :class:`CannotRewrite` if the document doesn't allow that.
+    """
     if text == document_text(doc):
         return doc
     if isinstance(doc, dict):
@@ -35,9 +43,14 @@ def with_document_text(doc: Any, text: str) -> Any:
                 return {**doc, key: text}
     for attr in _TEXT_ATTRS:
         if isinstance(getattr(doc, attr, None), str):
-            clone = copy.copy(doc)
-            setattr(clone, attr, text)
-            return clone
+            try:
+                if dataclasses.is_dataclass(doc) and not isinstance(doc, type):
+                    return dataclasses.replace(doc, **{attr: text})
+                clone = copy.copy(doc)
+                setattr(clone, attr, text)
+                return clone
+            except (AttributeError, TypeError, ValueError) as e:
+                raise CannotRewrite(f"cannot set {attr!r} on {type(doc).__name__}") from e
     return text
 
 
@@ -66,3 +79,15 @@ def map_strings(value: Any, fn: Callable[[str], str]) -> Any:
     if isinstance(value, (list, tuple)):
         return type(value)(map_strings(v, fn) for v in value)
     return value
+
+
+def iter_strings(value: Any) -> Iterator[str]:
+    """Every string inside nested dicts, lists and tuples."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for item in value.values():
+            yield from iter_strings(item)
+    elif isinstance(value, (list, tuple)):
+        for item in value:
+            yield from iter_strings(item)

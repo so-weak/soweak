@@ -24,6 +24,7 @@ from soweak.adapters._guard import (
     clone,
     output_text,
     tool_call,
+    unchanged,
 )
 from soweak.adapters.errors import SecurityError
 from soweak.core.pipeline import Pipeline
@@ -52,7 +53,8 @@ class SecureAnthropic(Forwarding):
             messages=[{"role": "user", "content": "..."}],
         )
 
-    ``context`` works as in :class:`~soweak.adapters.openai.SecureOpenAI`.
+    ``context``, ``scan_every_chars`` and ``holdback_chars`` work as in
+    :class:`~soweak.adapters.openai.SecureOpenAI`.
 
     The ``system`` prompt is your own text and often mentions the very phrases
     the injection patterns look for, so it is not scanned unless you pass
@@ -74,9 +76,11 @@ class SecureAnthropic(Forwarding):
         *,
         context: ContextSource = None,
         scan_system: bool = False,
+        scan_every_chars: int = 200,
+        holdback_chars: int = 100,
     ) -> None:
         self._raw = client
-        self._guard = Guard(pipeline, context)
+        self._guard = Guard(pipeline, context, scan_every_chars, holdback_chars)
         self._scan_system = scan_system
         self.messages = _Messages(client.messages, self._guard, scan_system)
 
@@ -87,12 +91,8 @@ class SecureAnthropic(Forwarding):
 
     def with_options(self, **options: Any) -> SecureAnthropic:
         """Like the SDK's ``with_options``; the new client is guarded too."""
-        return type(self)(
-            self._raw.with_options(**options),
-            self._guard.pipeline,
-            context=self._guard.default_context,
-            scan_system=self._scan_system,
-        )
+        client = self._raw.with_options(**options)
+        return type(self)(client, scan_system=self._scan_system, **self._guard.settings)
 
     copy = with_options
 
@@ -112,8 +112,6 @@ class SecureAnthropic(Forwarding):
 
 
 class _Messages(Forwarding):
-    _forward = frozenset({"count_tokens"})
-
     def __init__(self, messages: Any, guard: Guard, scan_system: bool) -> None:
         self._raw = messages
         self._guard = guard
@@ -124,6 +122,15 @@ class _Messages(Forwarding):
 
     def parse(self, **kwargs: Any) -> Any:
         return self._call(self._raw.parse, kwargs)
+
+    def count_tokens(self, **kwargs: Any) -> Any:
+        return self._guard.call(
+            self._raw.count_tokens,
+            (),
+            kwargs,
+            request=lambda sent: RequestScanner(count=False).fields(sent, *self._fields),
+            response=unchanged,
+        )
 
     def _call(self, method: Any, kwargs: dict[str, Any]) -> Any:
         if kwargs.get("system", ...) is None:

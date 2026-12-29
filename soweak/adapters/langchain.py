@@ -10,11 +10,20 @@ Install with ``pip install soweak[langchain]``.
 
 from __future__ import annotations
 
+from datetime import date, time, timedelta
+from numbers import Number
 from typing import Any
+from uuid import UUID
 
-from soweak.adapters._guard import ContextSource, Guard, RequestScanner, Steps, refuse
+from soweak.adapters._guard import ContextSource, Guard, RequestScanner, Steps, refuse, tool_call
 from soweak.adapters.errors import SecurityError
-from soweak.core.content import join_documents, render_tool_call
+from soweak.core.content import (
+    CannotRewrite,
+    document_text,
+    join_documents,
+    render_tool_call,
+    with_document_text,
+)
 from soweak.core.enforcer import Decision
 from soweak.core.pipeline import Pipeline
 from soweak.core.types import Boundary, Context, Payload
@@ -42,9 +51,13 @@ def guard_runnable(
 ) -> RunnableLambda:
     """Return a ``Runnable`` that runs ``pipeline`` on whatever passes through.
 
-    Accepts strings, messages, prompt values, and lists or dicts of those, and
-    returns the same type with redactions applied. At ``Boundary.RETRIEVAL`` it
-    takes the list of documents that a retriever returns.
+    Accepts strings, messages, prompt values, documents, pydantic models
+    (structured output), and lists or dicts of those, and returns the same type
+    with redactions applied. Numbers, dates and ``None`` pass through; anything
+    else raises ``TypeError``, because it can't be checked. At
+    ``Boundary.RETRIEVAL`` it takes the list of documents that a retriever
+    returns. At ``Boundary.OUTPUT``, a message's tool calls are checked by the
+    ``TOOL_CALL`` rules.
 
     ``on_block`` controls behaviour when the pipeline blocks:
 
@@ -61,7 +74,7 @@ def guard_runnable(
 
     def scan(value: Any) -> Steps[Any]:
         if boundary is Boundary.RETRIEVAL:
-            return _documents(list(value))
+            return _documents(list(value), redact_blocked=on_block == "redact")
         return _rewrite(value, _Text(boundary, redact_blocked=on_block == "redact"))
 
     def check(value: Any) -> Any:
@@ -88,35 +101,77 @@ class _Text(RequestScanner):
 
     def __init__(self, boundary: Boundary, redact_blocked: bool) -> None:
         super().__init__()
-        self._boundary = boundary
+        self.boundary = boundary
         self._redact_blocked = redact_blocked
 
     def text(self, text: str) -> Steps[str]:
         metadata = {"part": self._parts} if self._parts else {}
         self._parts += 1
-        payload = Payload(self._boundary, text=text, metadata=metadata)
         try:
-            decision = yield payload
+            decision = yield Payload(self.boundary, text=text, metadata=metadata)
         except SecurityError as error:
-            matches = {s.matched_text for s in error.signals if s.matched_text}
-            if not self._redact_blocked or not matches:
+            if not self._redact_blocked:
                 raise
-            for match in sorted(matches, key=len, reverse=True):
-                text = text.replace(match, _PLACEHOLDER)
-            decision = yield Payload(self._boundary, text=text, metadata={"part": self._parts})
+            text = _without_matches(text, error)
+            decision = yield Payload(self.boundary, text=text, metadata={"part": self._parts})
         return decision.payload.text
 
 
-def _documents(documents: list[Any]) -> Steps[list[Any]]:
-    decision = yield Payload(Boundary.RETRIEVAL, text=join_documents(documents), raw=documents)
+def _without_matches(text: str, error: SecurityError) -> str:
+    """``text`` without what got it blocked. If nothing matched, it is unchanged
+    and the second check blocks it again."""
+    matches = {s.matched_text for s in error.signals if s.matched_text}
+    for match in sorted(matches, key=len, reverse=True):
+        text = text.replace(match, _PLACEHOLDER)
+    return text
+
+
+def _documents(documents: list[Any], redact_blocked: bool) -> Steps[list[Any]]:
+    try:
+        decision = yield Payload(Boundary.RETRIEVAL, text=join_documents(documents), raw=documents)
+    except SecurityError as error:
+        if not redact_blocked:
+            raise
+        try:
+            documents = [
+                with_document_text(d, _without_matches(document_text(d), error)) for d in documents
+            ]
+        except CannotRewrite:
+            raise error from None
+        text = join_documents(documents)
+        decision = yield Payload(Boundary.RETRIEVAL, text=text, raw=documents, metadata={"part": 1})
     new: list[Any] = decision.payload.raw
     return new
 
 
-def _rewrite(value: Any, scanner: RequestScanner) -> Steps[Any]:
+def _rewrite_message(message: BaseMessage, scanner: _Text) -> Steps[BaseMessage]:
+    update: dict[str, Any] = {}
+    content = yield from scanner.walk(message.content)
+    if content is not message.content:
+        update["content"] = content
+        # Log probabilities repeat the text token by token.
+        metadata = getattr(message, "response_metadata", None) or {}
+        update["response_metadata"] = {k: v for k, v in metadata.items() if k != "logprobs"}
+    calls = getattr(message, "tool_calls", None)
+    if calls and scanner.boundary is Boundary.OUTPUT:
+        checked = []
+        for call in calls:
+            checked.append({**call, "args": (yield from tool_call(call["name"], call["args"]))})
+        if checked != calls:
+            update["tool_calls"] = checked
+            # The provider's own copy of the calls.
+            extra = {k: v for k, v in message.additional_kwargs.items() if "call" not in k}
+            update["additional_kwargs"] = extra
+    return message.model_copy(update=update) if update else message
+
+
+#: Values that can't carry text for the model.
+_PLAIN = (type(None), Number, date, time, timedelta, UUID)
+
+
+def _rewrite(value: Any, scanner: _Text) -> Steps[Any]:
     if isinstance(value, BaseMessage):
-        content = yield from scanner.walk(value.content)
-        return value if content is value.content else value.model_copy(update={"content": content})
+        return (yield from _rewrite_message(value, scanner))
     if isinstance(value, StringPromptValue):
         return StringPromptValue(text=(yield from scanner.walk(value.text)))
     if isinstance(value, PromptValue):
@@ -131,7 +186,20 @@ def _rewrite(value: Any, scanner: RequestScanner) -> Steps[Any]:
         for item in value:
             items.append((yield from _rewrite(item, scanner)))
         return items if isinstance(value, list) else tuple(items)
-    return (yield from scanner.walk(value)) if isinstance(value, str) else value
+    if isinstance(value, str):
+        return (yield from scanner.walk(value))
+    if isinstance(value, _PLAIN):
+        return value
+    if isinstance(getattr(value, "page_content", None), str):
+        return with_document_text(value, (yield from scanner.walk(value.page_content)))
+    if hasattr(value, "model_dump"):
+        fields = value.model_dump()
+        new = yield from scanner.walk(fields, every_key=True)
+        return value if new is fields else type(value).model_validate(new)
+    raise TypeError(
+        f"guard_runnable can't check a value of type {type(value).__name__!r}; "
+        f"put it after the step that turns this into text"
+    )
 
 
 class SoweakCallbackHandler(BaseCallbackHandler):
@@ -140,6 +208,10 @@ class SoweakCallbackHandler(BaseCallbackHandler):
     A callback can stop a call but can't edit it. If the policy *redacts*
     something here, the unredacted original would still be sent, so that is
     treated as a block. Put :func:`guard_runnable` in the chain to redact.
+
+    When the model streams, a callback sees the reply only once it is complete,
+    after its tokens were passed on. Use ``guard_runnable(...,
+    Boundary.OUTPUT)`` after the model if that matters.
 
     With ``raise_on_block=False`` nothing is ever stopped; decisions only go to
     the pipeline's audit log.

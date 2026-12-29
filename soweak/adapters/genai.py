@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from soweak.adapters._google import ResponseStream, scan_response
-from soweak.adapters._guard import ContextSource, Forwarding, Guard, RequestScanner
+from soweak.adapters._guard import ContextSource, Forwarding, Guard, RequestScanner, unchanged
 from soweak.adapters.errors import SecurityError
 from soweak.core.pipeline import Pipeline
 from soweak.core.types import Context
@@ -39,16 +39,26 @@ class SecureGenAI(Forwarding):
     tools are run by the SDK itself; each call is checked at the tool-call
     boundary *before* the function runs, and its result at the input boundary.
 
-    ``context`` works as in :class:`~soweak.adapters.openai.SecureOpenAI`.
-    ``system_instruction`` is your own text and isn't scanned. Live sessions
-    and other generation APIs are refused; use :attr:`unguarded` for those.
+    ``context``, ``scan_every_chars`` and ``holdback_chars`` work as in
+    :class:`~soweak.adapters.openai.SecureOpenAI`. ``system_instruction`` is
+    your own text and isn't scanned. Images, video, batches, caches and live
+    sessions are refused, and so are MCP sessions passed as tools; use
+    :attr:`unguarded` for those.
     """
 
-    _forward = frozenset({"batches", "caches", "close", "files", "operations", "tunings"})
+    _forward = frozenset({"close", "files", "operations", "tunings"})
 
-    def __init__(self, client: Any, pipeline: Pipeline, *, context: ContextSource = None) -> None:
+    def __init__(
+        self,
+        client: Any,
+        pipeline: Pipeline,
+        *,
+        context: ContextSource = None,
+        scan_every_chars: int = 200,
+        holdback_chars: int = 100,
+    ) -> None:
         self._raw = client
-        guard = Guard(pipeline, context)
+        guard = Guard(pipeline, context, scan_every_chars, holdback_chars)
         self.models = _Models(client.models, guard)
         self.chats = Chats(modules=self.models)
         self.aio = _Aio(client.aio, guard)
@@ -60,7 +70,7 @@ class SecureGenAI(Forwarding):
 
 
 class _Aio(Forwarding):
-    _forward = frozenset({"aclose", "batches", "caches", "files", "operations", "tunings"})
+    _forward = frozenset({"aclose", "files", "operations", "tunings"})
 
     def __init__(self, aio: Any, guard: Guard) -> None:
         self._raw = aio
@@ -84,6 +94,11 @@ def _call(guard: Guard, method: Any, kwargs: dict[str, Any], stream: bool) -> An
 def _with_checked_tools(config: Any, guard: Guard, ctx: Context) -> Any:
     is_dict = isinstance(config, dict)
     tools = config.get("tools") if is_dict else getattr(config, "tools", None)
+    if any(hasattr(t, "call_tool") for t in tools or []):
+        raise ValueError(
+            "the SDK calls the tools of an MCP session by itself, before soweak can check them; "
+            "pass Python functions that call the session instead"
+        )
     if not tools or not any(callable(t) for t in tools):
         return config
     checked = [guard.wrap_tool(t, ctx) if callable(t) else t for t in tools]
@@ -92,9 +107,42 @@ def _with_checked_tools(config: Any, guard: Guard, ctx: Context) -> Any:
     return config.model_copy(update={"tools": checked})
 
 
+def _count(guard: Guard, method: Any, kwargs: dict[str, Any]) -> Any:
+    return guard.call(
+        method,
+        (),
+        kwargs,
+        request=lambda sent: RequestScanner(count=False).fields(sent, "contents"),
+        response=unchanged,
+    )
+
+
+#: SDK methods that don't generate anything and are inherited as they are.
+_INHERITED = frozenset({"delete", "embed_content", "get", "list", "update", "vertexai"})
+
+
+def _refuse_the_rest(cls: type) -> type:
+    """Refuse every inherited method that isn't guarded or known to be harmless.
+
+    That includes methods that future SDK releases add.
+    """
+    for name in dir(cls):
+        if not name.startswith("_") and name not in _INHERITED and name not in vars(cls):
+
+            def refuse(self: Any, name: str = name) -> Any:
+                raise AttributeError(
+                    f"soweak does not guard {name!r}; use client.unguarded.models.{name}() "
+                    f"to call it without a policy"
+                )
+
+            setattr(cls, name, property(refuse))
+    return cls
+
+
 # Subclasses, because the SDK's chat sessions check for these exact types.
 
 
+@_refuse_the_rest
 class _Models(Models):
     def __init__(self, models: Any, guard: Guard) -> None:
         super().__init__(models._api_client)
@@ -106,7 +154,14 @@ class _Models(Models):
     def generate_content_stream(self, **kwargs: Any) -> Any:  # type: ignore[override]
         return _call(self._guard, super().generate_content_stream, kwargs, stream=True)
 
+    def count_tokens(self, **kwargs: Any) -> Any:  # type: ignore[override]
+        return _count(self._guard, super().count_tokens, kwargs)
 
+    def compute_tokens(self, **kwargs: Any) -> Any:  # type: ignore[override]
+        return _count(self._guard, super().compute_tokens, kwargs)
+
+
+@_refuse_the_rest
 class _AsyncModels(AsyncModels):
     def __init__(self, models: Any, guard: Guard) -> None:
         super().__init__(models._api_client)
@@ -117,6 +172,12 @@ class _AsyncModels(AsyncModels):
 
     async def generate_content_stream(self, **kwargs: Any) -> Any:  # type: ignore[override]
         return await _call(self._guard, super().generate_content_stream, kwargs, stream=True)
+
+    async def count_tokens(self, **kwargs: Any) -> Any:  # type: ignore[override]
+        return await _count(self._guard, super().count_tokens, kwargs)
+
+    async def compute_tokens(self, **kwargs: Any) -> Any:  # type: ignore[override]
+        return await _count(self._guard, super().compute_tokens, kwargs)
 
 
 __all__ = ["SecureGenAI", "SecurityError"]

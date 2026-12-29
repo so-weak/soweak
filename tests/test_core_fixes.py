@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +11,7 @@ import pytest
 
 from soweak import (
     Action,
+    AuditEvent,
     BlockEnforcer,
     Boundary,
     Context,
@@ -28,9 +29,10 @@ from soweak import (
     Severity,
     Signal,
     StreamingPipeline,
+    TransformEnforcer,
 )
 from soweak.adapters.errors import SecurityError
-from soweak.detectors import CanaryDetector, input_dlp_detector
+from soweak.detectors import CanaryDetector, input_dlp_detector, output_dlp_detector
 
 SECRET = "AKIAIOSFODNN7EXAMPLE"
 CANARY = "x7K2-PRODSEC-9F4E"
@@ -473,3 +475,96 @@ def test_audit_events_say_who_made_the_request() -> None:
     Pipeline(PolicyBuilder().build(), audit=audit).check_input("hi", ctx)
     event = audit.events[0].to_dict()
     assert (event["user_id"], event["tenant_id"], event["session_id"]) == ("alice", "acme", "s1")
+
+
+# ---------------------------------------------------------------------------
+# Findings of the 3.12 review
+# ---------------------------------------------------------------------------
+
+
+class _Codename(Detector):
+    """Reports only a span, like the detector in the README."""
+
+    name = "codename"
+    category = OwaspCategory.LLM02_SENSITIVE_INFO
+    boundaries = (Boundary.TOOL_CALL,)
+
+    def inspect(self, payload: Payload, ctx: Context) -> Iterator[Signal]:
+        at = payload.text.find("Project Falcon")
+        if at >= 0:
+            yield Signal("codename", self.category, Severity.HIGH, span=(at, at + 14))
+
+
+def test_a_tool_argument_match_without_text_is_redacted_too() -> None:
+    pipeline = Pipeline(
+        PolicyBuilder()
+        .on_tool_call("both")
+        .detect(input_dlp_detector(), _Codename())
+        .enforce(RedactEnforcer())
+        .build()
+    )
+    arguments = {"body": "AKIAIOSFODNN7EXAMPLE about Project Falcon"}
+    decision = pipeline.check_tool_call("send", arguments)
+    assert decision.payload.raw["arguments"] == {"body": "[REDACTED] about [REDACTED]"}
+
+
+def test_transforms_reach_the_tool_arguments() -> None:
+    pipeline = Pipeline(
+        PolicyBuilder()
+        .on_tool_call("mask")
+        .enforce(TransformEnforcer(lambda text: text.replace("bob@corp.com", "<email>")))
+        .build()
+    )
+    decision = pipeline.check_tool_call("send", {"to": ["bob@corp.com"], "n": 2})
+    assert decision.payload.raw["arguments"] == {"to": ["<email>"], "n": 2}
+    assert "<email>" in decision.payload.text and "bob@" not in decision.payload.text
+
+
+def test_audit_file_withholds_every_part_of_a_match(tmp_path: Path) -> None:
+    secret = "AKIAIOSFODNN7EXAMPLE"
+    signal = Signal(
+        "loop",
+        OwaspCategory.LLM10_UNBOUNDED_CONSUMPTION,
+        Severity.MEDIUM,
+        message=f"{secret!r} repeated 5 times",
+        matched_text=(secret * 5)[:80],
+        metadata={"unit": secret, "count": 5, "nested": {"unit": [secret]}, "kind": "loop"},
+    )
+    event = AuditEvent("r", Boundary.OUTPUT, [signal], Decision.allow(Payload(Boundary.OUTPUT)))
+    with JsonLinesAuditLog(tmp_path / "a.jsonl") as audit:
+        audit.record(event)
+    written = (tmp_path / "a.jsonl").read_text()
+    assert secret not in written
+    assert json.loads(written)["signals"][0]["metadata"]["count"] == 5
+    assert json.loads(written)["signals"][0]["metadata"]["kind"] == "loop"
+
+
+@pytest.mark.parametrize("size", [1, 7, 50])
+def test_stream_never_shows_the_start_of_a_long_token(size: int) -> None:
+    token = "eyJhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiIxMjM0NTY3ODkwIn0" * 20 + ".c2lnbmF0dXJlLXNpZw"
+    text = f"The token is {token} as requested. " + "More text follows. " * 30
+    pipeline = Pipeline(
+        PolicyBuilder()
+        .on_stream("dlp")
+        .detect(output_dlp_detector())
+        .enforce(RedactEnforcer())
+        .build()
+    )
+    pieces = [text[i : i + size] for i in range(0, len(text), size)]
+    out = "".join(StreamingPipeline(pipeline).guard_sync(iter(pieces)))
+    assert out == text.replace(token, "[REDACTED]")
+
+
+def test_stream_without_spaces_keeps_flowing() -> None:
+    pipeline = Pipeline(
+        PolicyBuilder()
+        .on_stream("log")
+        .detect(output_dlp_detector())
+        .enforce(LogOnlyEnforcer())
+        .build()
+    )
+    for text in ("机器学习" * 500, "A" * 12_000):
+        stream = StreamingPipeline(pipeline).guard_sync(iter([text[:-1], text[-1]]))
+        first = next(stream)
+        assert len(first) > len(text) * 0.6
+        assert first + "".join(stream) == text

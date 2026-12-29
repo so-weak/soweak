@@ -32,12 +32,22 @@ except ImportError as e:  # pragma: no cover
 class SecureGemini:
     """Wrap a Gemini ``GenerativeModel`` with a soweak Pipeline.
 
-    ``context`` works as in :class:`~soweak.adapters.openai.SecureOpenAI`.
+    ``context``, ``scan_every_chars`` and ``holdback_chars`` work as in
+    :class:`~soweak.adapters.openai.SecureOpenAI`. With ``stream=True``, iterate
+    over the result; ``.text`` and ``.resolve()`` would return the unchecked reply.
     """
 
-    def __init__(self, model: Any, pipeline: Pipeline, *, context: ContextSource = None) -> None:
+    def __init__(
+        self,
+        model: Any,
+        pipeline: Pipeline,
+        *,
+        context: ContextSource = None,
+        scan_every_chars: int = 200,
+        holdback_chars: int = 100,
+    ) -> None:
         self._model = model
-        self._guard = Guard(pipeline, context)
+        self._guard = Guard(pipeline, context, scan_every_chars, holdback_chars)
 
     def generate_content(self, contents: str | Iterable[Any], **kwargs: Any) -> Any:
         return _call(self._guard, self._model.generate_content, contents, kwargs)

@@ -48,9 +48,28 @@ class ToolAborted(BaseException):
 class Guard:
     """A pipeline plus the default request context of one wrapped client."""
 
-    def __init__(self, pipeline: Pipeline, context: ContextSource = None) -> None:
+    def __init__(
+        self,
+        pipeline: Pipeline,
+        context: ContextSource = None,
+        scan_every_chars: int = 200,
+        holdback_chars: int = 100,
+    ) -> None:
         self.pipeline = pipeline
         self.default_context = context
+        self.streaming = StreamingPipeline(
+            pipeline, scan_every_chars=scan_every_chars, holdback_chars=holdback_chars
+        )
+
+    @property
+    def settings(self) -> dict[str, Any]:
+        """Keyword arguments that give another wrapped client the same settings."""
+        return {
+            "pipeline": self.pipeline,
+            "context": self.default_context,
+            "scan_every_chars": self.streaming.scan_every_chars,
+            "holdback_chars": self.streaming.holdback_chars,
+        }
 
     def context(self, override: Context | None = None) -> Context:
         """Per-call context, else ``authorize()``, else the client's, else a new one."""
@@ -101,7 +120,7 @@ class Guard:
         except ToolAborted as aborted:
             raise aborted.error from None
         if stream is not None:
-            return GuardedStream(result, stream(TextGates(self.pipeline)), self, ctx)
+            return GuardedStream(result, stream(TextGates(self.streaming)), self, ctx)
         return self.run(response(result), ctx)
 
     async def _acall(
@@ -120,7 +139,7 @@ class Guard:
         except ToolAborted as aborted:
             raise aborted.error from None
         if stream is not None:
-            return AsyncGuardedStream(result, stream(TextGates(self.pipeline)), self, ctx)
+            return AsyncGuardedStream(result, stream(TextGates(self.streaming)), self, ctx)
         return await self.arun(response(result), ctx)
 
     def wrap_tool(self, fn: Callable[..., Any], ctx: Context) -> Callable[..., Any]:
@@ -174,29 +193,45 @@ def refuse(decision: Decision, reason: str) -> SecurityError:
 _CONTENT_KEYS = frozenset(
     {
         "arguments",
+        "code",
+        "command",
+        "commands",
         "content",
         "context",
+        "diff",
         "input",
         "instructions",
+        "logs",
         "output",
         "parts",
         "refusal",
         "result",
         "source",
+        "stderr",
+        "stdout",
         "text",
         "title",
         # containers of the above
+        "action",
+        "code_execution_result",
+        "codeExecutionResult",
+        "executable_code",
+        "executableCode",
         "function",
         "function_call",
         "function_response",
         "functionCall",
         "functionResponse",
+        "operation",
+        "outputs",
+        "results",
+        "summary",
         "tool_calls",
     }
 )
 
 #: Free-form tool data: below these keys every string is content.
-_TOOL_DATA_KEYS = frozenset({"args", "arguments", "input", "response"})
+_TOOL_DATA_KEYS = frozenset({"args", "arguments", "input", "response", "variables"})
 
 
 class RequestScanner:
@@ -204,11 +239,11 @@ class RequestScanner:
 
     Works on copies; the caller's messages are never modified. The pieces of
     one request are numbered in ``payload.metadata["part"]`` so that rate
-    limits count the request once.
+    limits count the request once, or not at all with ``count=False``.
     """
 
-    def __init__(self) -> None:
-        self._parts = 0
+    def __init__(self, count: bool = True) -> None:
+        self._parts = 0 if count else 1
 
     def fields(self, request: dict[str, Any], *names: str) -> Steps[dict[str, Any]]:
         """Scan the named top-level fields of ``request``."""
@@ -234,6 +269,8 @@ class RequestScanner:
         if isinstance(plain, dict):
             changed: dict[Any, Any] = {}
             for key, item in plain.items():
+                if key == "result" and plain.get("type") == "image_generation_call":
+                    continue  # base64
                 tool_data = key in _TOOL_DATA_KEYS and isinstance(item, dict)
                 inline = key == "data" and plain.get("type") == "text"
                 if every_key or tool_data or inline or key in _CONTENT_KEYS:
@@ -270,18 +307,39 @@ def _as_plain(value: Any) -> Any:
 # ---------------------------------------------------------------------------
 
 
-def output_text(obj: Any, *names: str) -> Steps[bool]:
-    """Scan string attributes at the OUTPUT boundary; True if any was rewritten."""
+#: Boundaries whose rules a finished piece of model text has to pass.
+Boundaries = tuple[Boundary, ...]
+ON_OUTPUT: Boundaries = (Boundary.OUTPUT,)
+
+
+def output_text(obj: Any, *names: str, boundaries: Boundaries = ON_OUTPUT) -> Steps[bool]:
+    """Scan string attributes as model output; True if any was rewritten."""
     changed = False
     for name in names:
-        text = getattr(obj, name, None)
-        if not isinstance(text, str) or not text.strip():
-            continue
-        decision = yield Payload(Boundary.OUTPUT, text=text)
-        if decision.payload.text != text:
-            setattr(obj, name, decision.payload.text)
-            changed = True
+        for boundary in boundaries:
+            text = getattr(obj, name, None)
+            if not isinstance(text, str) or not text.strip():
+                break
+            decision = yield Payload(boundary, text=text)
+            if decision.payload.text != text:
+                setattr(obj, name, decision.payload.text)
+                changed = True
+    if changed:
+        drop_logprobs(obj)
     return changed
+
+
+def unchanged(response: Any) -> Steps[Any]:
+    """For responses that contain no model output, such as a token count."""
+    return response
+    yield  # makes this a generator, like every other step
+
+
+def drop_logprobs(obj: Any) -> None:
+    """Log probabilities repeat the text token by token, so they go with it."""
+    logprobs = getattr(obj, "logprobs", None)
+    if logprobs:
+        obj.logprobs = [] if isinstance(logprobs, list) else None
 
 
 def tool_call(name: str, arguments: Any) -> Steps[Any]:
@@ -324,10 +382,22 @@ class StreamRewriter(Protocol):
 class TextGates:
     """One hold-back buffer per text channel (choice, content block, ...)."""
 
-    def __init__(self, pipeline: Pipeline) -> None:
-        self._settings = StreamingPipeline(pipeline)
-        self._boundary = self._settings._active_boundary()
+    def __init__(self, settings: StreamingPipeline) -> None:
+        self._settings = settings
+        self._boundary = settings._active_boundary()
         self._buffers: dict[Any, _StreamBuffer] = {}
+
+    @property
+    def active(self) -> bool:
+        """Whether the policy has any rules for streams."""
+        return self._boundary is not None
+
+    @property
+    def boundaries(self) -> Boundaries:
+        """Rules for events that carry a finished text: those of the deltas, and OUTPUT."""
+        if self._boundary in (None, Boundary.OUTPUT):
+            return ON_OUTPUT
+        return (self._boundary, Boundary.OUTPUT)
 
     def feed(self, key: Any, text: str) -> Steps[str]:
         """Add text; returns what has been scanned and may be released."""
@@ -367,23 +437,35 @@ class HeldToolCall:
         self._fragments.append(fragment)
 
     def scan(self) -> Steps[None]:
-        parts = [getattr(f, self._attribute, None) or "" for f in self._fragments]
+        parts = [read(f, self._attribute) or "" for f in self._fragments]
         arguments = "".join(parts)
         new = yield from tool_call(self.name, arguments)
         if new != arguments:
             for i, fragment in enumerate(self._fragments):
-                setattr(fragment, self._attribute, new if i == 0 else "")
+                piece = new if i == 0 else ""
+                if isinstance(fragment, dict):
+                    fragment[self._attribute] = piece
+                else:
+                    setattr(fragment, self._attribute, piece)
+
+
+def read(obj: Any, name: str) -> Any:
+    """A field of an SDK object, or of the dict an older SDK makes of a new type."""
+    return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
 
 
 class _StreamProxy:
-    """Attributes of the SDK stream object, such as ``response``."""
+    """Attributes of the SDK stream object that don't carry the reply."""
 
     _source: Any
+    _forward = frozenset({"prompt_feedback", "request_id", "response", "usage_metadata"})
 
     def __getattr__(self, name: str) -> Any:
-        if name.startswith("_"):
-            raise AttributeError(name)
-        return getattr(self._source, name)
+        if name in self._forward:
+            return getattr(self._source, name)
+        raise AttributeError(
+            f"{name!r} is not available on a guarded stream; iterate over the stream instead"
+        )
 
 
 class GuardedStream(_StreamProxy):

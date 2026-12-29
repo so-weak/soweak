@@ -303,6 +303,22 @@ def _failure(payload: Payload, signals: list[Signal], stage: str, error: Excepti
 #: Already-released characters an intermediate stream scan looks back over.
 _STREAM_CONTEXT = 2000
 
+#: Longest unbroken token a guarded stream keeps back until it is complete.
+_MAX_HELD_TOKEN = 4096
+
+
+def _token_start(text: str, at: int) -> int:
+    """Move ``at`` back to the start of the unbroken token it cuts through.
+
+    Keys and tokens contain no spaces, so this keeps a long one (a JWT, say)
+    together until it is complete. Only ASCII counts: scripts that are written
+    without spaces must keep flowing.
+    """
+    start = at
+    while start > 0 and at - start < _MAX_HELD_TOKEN and "!" <= text[start - 1] <= "~":
+        start -= 1
+    return at if at - start == _MAX_HELD_TOKEN else start
+
 
 class _StreamBuffer:
     """Tracks what a guarded stream has received, scanned and released.
@@ -350,7 +366,9 @@ class _StreamBuffer:
                     "increase holdback_chars",
                 )
             )
-        end = len(text) if final else max(len(sent), len(text) - self._holdback)
+        end = len(text)
+        if not final:
+            end = max(len(sent), _token_start(text, max(end - self._holdback, 0)))
         out = text[len(sent) : end]
         self._sent.append(out)
         if not final:
@@ -382,7 +400,8 @@ class StreamingPipeline:
 
     Text is released only after it has been scanned, and the last
     ``holdback_chars`` characters are kept back until more text arrives, so a
-    secret split across chunks is caught before any of it is shown. Redactions
+    secret split across chunks is caught before any of it is shown. A longer key
+    or token is kept back whole, because it has no spaces in it. Redactions
     and transforms are applied to the released text. Chunk boundaries are
     therefore not preserved.
 
