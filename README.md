@@ -89,7 +89,8 @@ For the first three:
   boundary, and tool results at the `INPUT` boundary.
 - **Redactions** are applied to what is sent and to what you get back.
 - **Generation calls that soweak can't guard are refused**, not passed through
-  silently. `client.unguarded` is the original client, for when you mean it.
+  silently: images, speech, batches and the like. `client.unguarded` is the
+  original client, for when you mean it.
 - **Users and tenants:** pass `context=Context(user_id=...)`, or a function that
   returns one, so that budgets, rate limits and audit records know who is
   calling. A single call can pass `soweak_context=`.
@@ -142,16 +143,50 @@ async def reply():
 
 Text is released only after it was scanned, and the last 100 characters are held
 back until more arrives. A secret split over several chunks is caught before any
-of it is shown. When a rule blocks, `guard` raises `SecurityError` and closes the
+of it is shown; a longer key or token is held back whole. When a rule blocks, `guard` raises `SecurityError` and closes the
 source. Without `STREAM` rules, the `OUTPUT` rules apply.
 
-<!-- AGENTS -->
+## Control what an agent can do
+
+These controls don't depend on recognising an attack.
+
+### Tool scopes and approvals
+
+```python
+from soweak import Context, authorize, guarded_tool
+
+
+def ask_a_person(call):
+    return input(f"{call.user_id} wants {call.tool}({call.arguments}). OK? [y/N] ") == "y"
+
+
+@guarded_tool(
+    scopes=["email:send"],
+    approval="human",
+    approval_handler=ask_a_person,
+    rate_limit_per_minute=5,
+)
+def send_email(to: str, body: str) -> None:
+    ...
+
+
+user = Context(user_id="alice", metadata={"granted_scopes": {"email:send"}})
+with authorize(user):
+    send_email("bob@example.com", "Hello")
+```
+
+Without the scope, the approval or an `authorize()` block, the function doesn't
+run. The handler must return exactly `True`. `async def` tools and handlers work
+too. The context follows `asyncio` tasks and `asyncio.to_thread`; a thread that
+you start yourself needs `contextvars.copy_context().run(...)`.
+
+<!-- FLOW -->
 
 ## Budgets and rate limits
 
 ```python
 from soweak import (
-    BudgetEnforcer, CostBudget, Pipeline, PolicyBuilder, RateLimitEnforcer,
+    BudgetEnforcer, Pipeline, PolicyBuilder, RateLimitEnforcer,
     SqliteCounterStore, SqliteWindowStore, TokenBudget,
 )
 
@@ -171,6 +206,10 @@ pipeline = Pipeline(
 decision = pipeline.check_input(user_text, ctx)                       # before the call
 tokens.charge(scope=ctx.user_id, tokens=reply.usage.total_tokens)     # after it
 ```
+
+A charge that crosses the limit raises `BudgetExceededError`, and the budget then
+stays closed until `reset()`. `CostBudget` does the same in dollars, with list
+prices for common models that you can replace with your own.
 
 Without a `store`, counts live in memory and are lost on restart. The SQLite
 stores are safe for several processes on one machine. For several machines,
@@ -262,8 +301,10 @@ from soweak import Pipeline, load_policy
 pipeline = Pipeline(load_policy("policy.yaml"))    # YAML needs soweak[yaml]
 ```
 
-Every built-in detector and enforcer has a `type`. Add your own with
-`detector_registry=` and `enforcer_registry=`.
+Built-in detectors and enforcers that need no Python object have a `type`. A
+misspelled key or type is an error, not a weaker policy. Add your own types with
+`detector_registry=` and `enforcer_registry=`; `soweak.config.from_spec` makes a
+factory from a class.
 
 ## Audit log
 
@@ -286,15 +327,18 @@ the exception on to you. Both are recorded.
 
 ```bash
 soweak scan "Ignore all previous instructions"     # exit code 1 when blocked
-soweak scan --file prompts.txt --json
+soweak scan --policy policy.yaml --file prompts.txt --json
 soweak list --verbose                              # the built-in patterns
 
-soweak redteam --policy mypolicy:policy            # sample attacks against your policy
-soweak audit policy mypolicy:policy                # find mistakes in a policy
+soweak redteam --policy policy.yaml --fail-under 90  # sample attacks, for CI
+soweak audit policy policy.yaml                    # find mistakes in a policy
 soweak audit model ./weights.bin --manifest manifest.json
 soweak audit deps --blocklist blocked-packages.txt
 soweak audit canaries --corpus canaries.json --model mymod:call_llm
 ```
+
+`--policy` takes a YAML or JSON file, or `module:attribute`. Exit codes: `0` fine,
+`1` blocked or failed, `2` the command itself couldn't run.
 
 <!-- BENCH -->
 

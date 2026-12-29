@@ -21,7 +21,9 @@ but requests that used to slip through may now be blocked or redacted.
 - **Async clients and streams were not scanned.** With `AsyncOpenAI`,
   `AsyncAnthropic` or `stream=True`, output reached the caller unchecked.
 - **Tool calls, tool results and multi-part messages were not scanned** by the
-  adapters.
+  adapters. That includes shell commands, patches, custom tools and MCP
+  approvals of the Responses API, prompt template variables, and transcripts of
+  spoken replies.
 - **Overlapping matches leaked.** When two detectors matched overlapping spans,
   `RedactEnforcer` could leave part of the secret in the text.
 - **Redacting documents and tool arguments had no effect.** Only the joined text
@@ -31,6 +33,16 @@ but requests that used to slip through may now be blocked or redacted.
   without `STREAM` rules left them unguarded.
 - **Audit files contained the secrets** that had just been redacted.
 - **Exceptions in a detector left no audit record.**
+- **An `async def` approval handler approved every call**, and any truthy return
+  value counted as approval.
+- **An overspent budget kept accepting calls**, because the charge that crossed
+  the limit was forgotten.
+- **Rate limits put every user in one bucket** when `scope_attr` was misspelled.
+- **Mistakes in a policy file were ignored**, which left a weaker policy.
+- **Text past the 512th token was not seen by classifiers**, and two toxicity
+  models were read at the wrong label.
+- **`soweak audit deps` missed blocked packages** whose name was written with a
+  different separator (`foo_bar` and `foo-bar`).
 
 ### Added
 
@@ -50,6 +62,14 @@ but requests that used to slip through may now be blocked or redacted.
   dicts, not only strings.
 - **`OwaspCategory.id_2026`** maps each category to the
   [OWASP LLM Top 10 2026](https://genai.owasp.org/llm-top-10/).
+- **`@guarded_tool`** works on `async def` tools, with async approval handlers.
+- **`charge(..., preflight=True)`** checks a budget without spending from it.
+- **Policy files** can use the `html_sanitizer` and `rate_limit` enforcers.
+  `soweak.config.from_spec` turns your own class into a policy type.
+- **`soweak scan --policy FILE`** and **`soweak redteam --policy FILE`** read
+  YAML and JSON policies, and `redteam --fail-under` makes it usable in CI.
+- **`llm_judge_classifier(on_unparseable=...)`** decides what a reply without a
+  score means.
 - `SecurityError` can be imported from `soweak`.
 - `AuditEvent` records `user_id`, `tenant_id` and `session_id`.
 
@@ -58,7 +78,13 @@ but requests that used to slip through may now be blocked or redacted.
 - When several rules fire, the strongest action is reported, with all reasons.
 - Scanning a long stream takes time proportional to its length. It used to grow
   with the square of the length.
-- `CitationRequiredDetector` waits for the end of a stream.
+- The citation and grounding detectors wait for the end of a stream.
+- A key or token that is longer than the hold-back is kept back whole, so it is
+  redacted instead of being shown in part.
+- `soweak` exits with `2` for unreadable files and failed imports.
+- `DEFAULT_PRICING` was checked against the vendors' price lists on 30 December
+  2026.
+- The `langchain` extra needs `langchain-core` 0.3 or newer.
 
 ### Packaging
 

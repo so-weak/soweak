@@ -42,6 +42,10 @@ call without protection, say so:
 client.unguarded.beta.messages.create(...)
 ```
 
+This includes `images`, `audio` and `batches` on `SecureOpenAI`. Streamed audio
+raises `ValueError`, because the sound would play before its transcript could be
+checked.
+
 `SecureGemini` refuses `enable_automatic_function_calling` for the same
 reason. `SecureGenAI`, for the current `google-genai` SDK, does support
 automatic function calling and checks every call before it runs.
@@ -78,6 +82,59 @@ audit = JsonLinesAuditLog("audit.jsonl", record_matched_text=True)
 ```
 
 `AuditEvent` has three new fields: `user_id`, `tenant_id` and `session_id`.
+
+### Approval handlers must return `True`
+
+`@guarded_tool(approval="human")` used to accept any truthy value. The string
+`"no"` counted as approval, and so did an `async def` handler, whose coroutine
+was never awaited. Only `True` approves now.
+
+`async def` tools can have `async def` handlers. A denial is raised when the tool
+is awaited. A normal tool with an async handler raises `TypeError`.
+
+`scopes="email:send"` is now one scope. It used to be split into letters.
+
+### Budgets stay closed once they are overspent
+
+A charge that crosses the limit still raises `BudgetExceededError`. Before, the
+amount was then forgotten, so the budget kept accepting calls that had already
+been paid for. Now `remaining` drops to 0 and `BudgetEnforcer` blocks until you
+call `reset()`. To ask without spending, pass `preflight=True`:
+
+```python
+budget.charge("alice", 5_000, preflight=True)
+```
+
+- `reset()` clears only its own budget, not every budget in a shared store. A
+  custom `CounterStore` should implement `reset_prefix()`; without it, `reset()`
+  still clears everything and logs a warning.
+- `scope_attr` must name a field of `Context`. A typo used to put every user in
+  one shared bucket.
+- Some prices in `DEFAULT_PRICING` were wrong and are corrected. Pass your own
+  `pricing=` for anything you bill on.
+
+### Policy files are checked strictly
+
+An unknown key, such as `min_severty`, is now an error that names the rule. It
+used to be ignored, which left you with a weaker policy than you wrote.
+
+### The command line has a third exit code
+
+`0` means fine and `1` means blocked or failed, as before. Unreadable files and
+imports that fail now exit with `2` and one line of explanation. They used to
+print a traceback and exit with `1`, like a real finding.
+
+### Classifiers and judges
+
+- The scores of `unitary/toxic-bert` and `unitary/unbiased-toxic-roberta` change.
+  soweak read the wrong label before. Check your threshold.
+- Text longer than the model's window is scored in overlapping pieces, and the
+  highest score counts. Text past the first 512 tokens used to be skipped. Long
+  text therefore takes longer, so limit the size of the input.
+- In an async pipeline, classifiers, embedders and custom stores are called from
+  worker threads. They must be thread-safe.
+- A judge reply without a score still counts as `0.0`, but logs a warning. Pass
+  `on_unparseable=1.0` or `on_unparseable="raise"` to fail closed.
 
 ### A failing detector is recorded, and can block
 
