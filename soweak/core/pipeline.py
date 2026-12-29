@@ -17,11 +17,12 @@ Two execution surfaces:
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterable, Iterator
 from dataclasses import dataclass, replace
 from typing import Any
 
 from soweak.core.audit import AuditEvent, AuditLog
+from soweak.core.content import join_documents, render_tool_call
 from soweak.core.detector import Signal
 from soweak.core.enforcer import Action, Decision
 from soweak.core.policy import Policy
@@ -174,13 +175,13 @@ class Pipeline:
 
     async def acheck_retrieval(
         self,
-        documents: list[Any],
+        documents: Iterable[Any],
         ctx: Context | None = None,
         **metadata: Any,
     ) -> Decision:
-        joined = "\n\n".join(_doc_text(d) for d in documents)
+        docs = list(documents)
         return await self.arun(
-            Payload(Boundary.RETRIEVAL, text=joined, raw=documents, metadata=metadata),
+            Payload(Boundary.RETRIEVAL, text=join_documents(docs), raw=docs, metadata=metadata),
             ctx,
         )
 
@@ -191,7 +192,7 @@ class Pipeline:
         ctx: Context | None = None,
         **metadata: Any,
     ) -> Decision:
-        text = f"{tool}({arguments!r})"
+        text = render_tool_call(tool, arguments)
         return await self.arun(
             Payload(
                 Boundary.TOOL_CALL,
@@ -216,16 +217,16 @@ class Pipeline:
 
     def check_retrieval(
         self,
-        documents: list[Any],
+        documents: Iterable[Any],
         ctx: Context | None = None,
         **metadata: Any,
     ) -> Decision:
-        joined = "\n\n".join(_doc_text(d) for d in documents)
+        docs = list(documents)
         return self.run(
             Payload(
                 Boundary.RETRIEVAL,
-                text=joined,
-                raw=documents,
+                text=join_documents(docs),
+                raw=docs,
                 metadata=metadata,
             ),
             ctx,
@@ -238,7 +239,7 @@ class Pipeline:
         ctx: Context | None = None,
         **metadata: Any,
     ) -> Decision:
-        text = f"{tool}({arguments!r})"
+        text = render_tool_call(tool, arguments)
         return self.run(
             Payload(
                 Boundary.TOOL_CALL,
@@ -266,6 +267,9 @@ class Pipeline:
                 boundary=boundary,
                 signals=list(signals),
                 decision=decision,
+                user_id=ctx.user_id,
+                tenant_id=ctx.tenant_id,
+                session_id=ctx.session_id,
             )
         )
 
@@ -284,6 +288,9 @@ class Pipeline:
                 boundary=boundary,
                 signals=list(signals),
                 decision=decision,
+                user_id=ctx.user_id,
+                tenant_id=ctx.tenant_id,
+                session_id=ctx.session_id,
             )
         )
 
@@ -291,20 +298,6 @@ class Pipeline:
 def _failure(payload: Payload, signals: list[Signal], stage: str, error: Exception) -> Decision:
     # Only the exception type: its message may quote the payload.
     return Decision.block(payload, signals, reason=f"{stage} failed: {type(error).__name__}")
-
-
-def _doc_text(doc: Any) -> str:
-    if isinstance(doc, str):
-        return doc
-    if isinstance(doc, dict):
-        for key in ("text", "page_content", "content", "body"):
-            value = doc.get(key)
-            if isinstance(value, str):
-                return value
-    text_attr = getattr(doc, "page_content", None) or getattr(doc, "text", None)
-    if isinstance(text_attr, str):
-        return text_attr
-    return str(doc)
 
 
 # ---------------------------------------------------------------------------

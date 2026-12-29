@@ -11,8 +11,15 @@ from dataclasses import replace
 from typing import Callable
 
 from soweak.core.detector import Signal
+from soweak.core.content import (
+    document_text,
+    join_documents,
+    map_strings,
+    render_tool_call,
+    with_document_text,
+)
 from soweak.core.enforcer import Action, Decision, Enforcer
-from soweak.core.types import Context, Payload, Severity
+from soweak.core.types import Boundary, Context, Payload, Severity
 
 
 def _max_severity(signals: list[Signal]) -> Severity | None:
@@ -76,9 +83,14 @@ class BlockEnforcer(Enforcer):
 
 
 class RedactEnforcer(Enforcer):
-    """Replace matched spans in the payload text with a placeholder.
+    """Replace matched spans in the payload with a placeholder.
 
     Only signals with a ``span`` and severity ≥ ``min_severity`` are redacted.
+
+    Retrieved documents and tool-call arguments are rewritten too: read them
+    from ``decision.payload.raw``. If a match can't be mapped back to them (a
+    card number passed as an ``int``, say) the decision is BLOCK, because
+    reporting REDACT while the original value goes through would be a leak.
     """
 
     def __init__(
@@ -95,32 +107,69 @@ class RedactEnforcer(Enforcer):
     def name(self) -> str:
         return self._name
 
-    def decide(
-        self, payload: Payload, signals: list[Signal], ctx: Context
-    ) -> Decision:
-        eligible = [
-            s
-            for s in signals
-            if s.span is not None and s.severity >= self._min_severity
-        ]
+    def decide(self, payload: Payload, signals: list[Signal], ctx: Context) -> Decision:
+        eligible = [s for s in signals if s.span is not None and s.severity >= self._min_severity]
         if not eligible:
-            return Decision(
-                Action.WARN if signals else Action.ALLOW,
-                payload,
-                list(signals),
-            )
-        spans = _merge_spans([s.span for s in eligible if s.span is not None])
-        # Replace back-to-front so earlier offsets stay valid.
-        text = payload.text
-        for start, end in reversed(spans):
+            return Decision(Action.WARN if signals else Action.ALLOW, payload, list(signals))
+
+        redacted: Payload | None
+        if payload.boundary is Boundary.RETRIEVAL and isinstance(payload.raw, list):
+            what, redacted = "retrieved documents", self._redact_documents(payload, eligible)
+        elif payload.boundary is Boundary.TOOL_CALL and isinstance(payload.raw, dict):
+            what, redacted = "tool arguments", self._redact_arguments(payload, eligible)
+        else:
+            spans = [s.span for s in eligible if s.span is not None]
+            what, redacted = "text", replace(payload, text=self._replace(payload.text, spans))
+        if redacted is None:
+            return Decision.block(payload, signals, reason=f"could not redact the {what}")
+        return Decision.redact(redacted, signals, reason=f"redacted {len(eligible)} match(es)")
+
+    def _replace(self, text: str, spans: list[tuple[int, int]]) -> str:
+        # Back-to-front so earlier offsets stay valid.
+        for start, end in reversed(_merge_spans(spans)):
             text = text[:start] + self._placeholder + text[end:]
-        new_payload = replace(payload, text=text)
-        return Decision(
-            Action.REDACT,
-            new_payload,
-            list(signals),
-            reason=f"redacted {len(spans)} span(s)",
-        )
+        return text
+
+    def _redact_documents(self, payload: Payload, signals: list[Signal]) -> Payload | None:
+        texts = [document_text(d) for d in payload.raw]
+        if "\n\n".join(texts) != payload.text:
+            return None  # an earlier rule changed the text but not the documents
+        spans: list[list[tuple[int, int]]] = [[] for _ in texts]
+        for signal in signals:
+            if signal.span is None:
+                continue
+            start, end = signal.span
+            index = signal.metadata.get("doc_index")
+            if index is not None:  # already relative to one document
+                spans[index].append((start, end))
+                continue
+            offset = 0
+            for i, text in enumerate(texts):
+                lo, hi = max(start - offset, 0), min(end - offset, len(text))
+                if lo < hi:
+                    spans[i].append((lo, hi))
+                offset += len(text) + 2
+        documents = [
+            with_document_text(doc, self._replace(text, doc_spans))
+            for doc, text, doc_spans in zip(payload.raw, texts, spans)
+        ]
+        return replace(payload, text=join_documents(documents), raw=documents)
+
+    def _redact_arguments(self, payload: Payload, signals: list[Signal]) -> Payload | None:
+        # Spans refer to the rendered call, so match the arguments by value.
+        # Longest first: a short match may be part of a longer one.
+        values = sorted({s.matched_text for s in signals if s.matched_text}, key=len, reverse=True)
+
+        def scrub(text: str) -> str:
+            for value in values:
+                text = text.replace(value, self._placeholder)
+            return text
+
+        arguments = map_strings(payload.raw.get("arguments"), scrub)
+        text = render_tool_call(str(payload.raw.get("tool")), arguments)
+        if not values or any(value in text for value in values):
+            return None
+        return replace(payload, text=text, raw={**payload.raw, "arguments": arguments})
 
 
 class LogOnlyEnforcer(Enforcer):
@@ -207,8 +256,13 @@ class TransformEnforcer(Enforcer):
     def decide(
         self, payload: Payload, signals: list[Signal], ctx: Context
     ) -> Decision:
-        new_text = self._transform(payload.text)
-        new_payload = replace(payload, text=new_text)
+        if payload.boundary is Boundary.RETRIEVAL and isinstance(payload.raw, list):
+            documents = [
+                with_document_text(d, self._transform(document_text(d))) for d in payload.raw
+            ]
+            new_payload = replace(payload, text=join_documents(documents), raw=documents)
+        else:
+            new_payload = replace(payload, text=self._transform(payload.text))
         return Decision(
             Action.TRANSFORM,
             new_payload,

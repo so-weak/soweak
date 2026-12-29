@@ -40,6 +40,9 @@ class AuditEvent:
     signals: list[Signal]
     decision: Decision
     timestamp: datetime = field(default_factory=_utcnow)
+    user_id: str | None = None
+    tenant_id: str | None = None
+    session_id: str | None = None
 
     def to_dict(self, record_matched_text: bool = True) -> dict[str, Any]:
         """Return a JSON-ready dict.
@@ -51,6 +54,9 @@ class AuditEvent:
         return {
             "timestamp": self.timestamp.isoformat(),
             "request_id": self.request_id,
+            "user_id": self.user_id,
+            "tenant_id": self.tenant_id,
+            "session_id": self.session_id,
             "boundary": self.boundary.value,
             "signals": [_signal_to_dict(s, record_matched_text) for s in self.signals],
             "decision": {
