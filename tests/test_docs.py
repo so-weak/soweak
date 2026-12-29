@@ -43,7 +43,12 @@ def test_sample_parses_and_its_soweak_imports_exist(code: str) -> None:
     for node in ast.walk(_parse(code)):
         if isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "soweak":
             assert node.module is not None
-            module = importlib.import_module(node.module)
+            try:
+                module = importlib.import_module(node.module)
+            except ImportError as error:
+                if "install with: pip install" not in str(error):
+                    raise
+                pytest.skip(str(error))
             missing = [a.name for a in node.names if not hasattr(module, a.name)]
             assert not missing, f"{node.module} has no {missing}"
 
