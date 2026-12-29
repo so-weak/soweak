@@ -14,7 +14,6 @@ from collections.abc import Callable
 
 import pytest
 
-from soweak import Boundary, Context, Payload, RepetitionDetector, sanitize_html
 from soweak.detectors import (
     OUTPUT_DLP_PACK,
     OUTPUT_HTML_PACK,
@@ -72,9 +71,14 @@ SHAPES = [
     ("", "eyJa.eyJ-"),
     ("", "eyJa="),
     ("", "sk-"),
+    ("", "sk-proj-"),
+    ("", "apikey=>"),
     ("", "password='"),
     ("password", " "),
     ("password=", "a"),
+    ("password=1", "a"),
+    ("password=1", "a_"),
+    ("password=a1", ".a"),
     ("", "-----BEGIN PRIVATE KEY-----"),
     ("-----BEGIN PRIVATE KEY-----", "\nABCDEFGHIJKLMNOPQRST"),
     ("-----BEGIN PRIVATE KEY-----", "-"),
@@ -126,10 +130,15 @@ def build(prefix: str, unit: str) -> str:
 @pytest.mark.parametrize("pattern", PATTERNS)
 def test_pattern_is_linear(pattern) -> None:
     regex = re.compile(pattern.regex, pattern.flags)
+
+    def scan(text: str) -> None:
+        for match in regex.finditer(text):
+            if pattern.validator is not None:
+                pattern.validator(match.group())
+
     slow = []
     for shape in SHAPES:
-        text = build(*shape)
-        seconds = cpu_seconds(lambda: [None for _ in regex.finditer(text)])  # noqa: B023
+        seconds = cpu_seconds(lambda text=build(*shape): scan(text))
         if seconds > LIMIT_SECONDS:
             slow.append((shape, seconds))
             break

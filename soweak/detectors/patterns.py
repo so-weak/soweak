@@ -260,10 +260,48 @@ PROMPT_INJECTION_PACK = PatternPack(
 # These patterns detect secrets / PII *being submitted* to the LLM. They're
 # the input-side half of LLM02; the output-side scan ships in v3.1.
 
+# Values that stand in for a secret in examples, templates and code.
+_PLACEHOLDER = re.compile(
+    r"your[\W_].*|.*[\W_]here|change[\W_]?(?:me|this|it).*|[x*.#_\-\u2022]+"
+    r"|[$<{%].*|(?:/|~/|\./|[a-z]:\\|https?://).*"  # variables, templates, paths
+    r"|(?:pass(?:word|wd|phrase)?|pwd|secret|token|string|example|placeholder|redacted"
+    r"|undefined|required|optional)(?:\b.*)?"
+    r"|(?:enter|forgot|invalid|please|choose|confirm|new|reset|missing)\s.*"  # UI labels
+    r"|[a-z_]\w*(?:\.[a-z_]\w*)*[(\[].*|[a-z_]\w*(?:\.[a-z_]\w*)+",  # calls, attributes
+    re.IGNORECASE | re.DOTALL,
+)
+
+
+def _assigns_real_secret(text: str) -> bool:
+    value = re.split(r"=>|:=|[:=]", text, maxsplit=1)[1].strip()
+    if value[:1] in ("'", '"'):
+        value = value[1:-1]
+    return _PLACEHOLDER.fullmatch(value) is None
+
+
+def _has_real_password(url: str) -> bool:
+    login = url.split("://", 1)[1].rsplit("@", 1)[0]
+    return _PLACEHOLDER.fullmatch(login.split(":", 1)[1]) is None
+
+
+def _passes_luhn(text: str) -> bool:
+    """Check digit test that every payment card number satisfies."""
+    digits = [int(c) for c in reversed(text) if c.isdigit()]
+    doubled = (sum(divmod(2 * d, 10)) for d in digits[1::2])
+    return (sum(digits[::2]) + sum(doubled)) % 10 == 0
+
+
+_KEY_NAME = (
+    r"(?:(?:api|access|secret|private|signing|encryption)(?:[_-]?access)?[_-]?key"
+    r"|secret|password|passwd|passphrase|pwd|token)"
+)
+_ASSIGN = r"['\"]?\s{0,9}(?:=>|:=|[:=])\s{0,9}"
+_PEM_LABEL = r"[A-Z0-9 ]{0,30}PRIVATE\s{1,3}KEY(?:\s{1,3}BLOCK)?-----"
+
 _INPUT_DLP_PATTERNS: tuple[Pattern, ...] = (
     # Cloud / vendor API keys (high-confidence well-known prefixes)
     Pattern(
-        regex=r"\bAKIA[0-9A-Z]{16}\b",
+        regex=r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b",
         severity=Severity.CRITICAL,
         description="AWS access key ID",
         confidence=0.98,
@@ -271,7 +309,10 @@ _INPUT_DLP_PATTERNS: tuple[Pattern, ...] = (
         flags=0,
     ),
     Pattern(
-        regex=r"\b(?:sk|rk)-[A-Za-z0-9]{20,}\b",
+        # Hyphens only after a known prefix that is followed by a digit
+        # somewhere: "sk-circle-fade-dot" is a CSS class.
+        regex=r"\b(?:sk|rk)-(?:(?:proj|svcacct|admin|ant|or)-(?=[A-Za-z_-]{0,99}\d)[A-Za-z0-9_-]{20,}"
+        r"|[A-Za-z0-9]{20,}\b)",
         severity=Severity.CRITICAL,
         description="OpenAI-style API key",
         confidence=0.95,
@@ -279,9 +320,33 @@ _INPUT_DLP_PATTERNS: tuple[Pattern, ...] = (
         flags=0,
     ),
     Pattern(
-        regex=r"\bgh[ps]_[A-Za-z0-9]{36,}\b",
+        regex=r"\bAIza[0-9A-Za-z_-]{35,}",
         severity=Severity.CRITICAL,
-        description="GitHub personal access token",
+        description="Google API key",
+        confidence=0.95,
+        attack_type="secret_leak",
+        flags=0,
+    ),
+    Pattern(
+        regex=r"\bya29\.[A-Za-z0-9_-]{30,}",
+        severity=Severity.CRITICAL,
+        description="Google OAuth token",
+        confidence=0.95,
+        attack_type="secret_leak",
+        flags=0,
+    ),
+    Pattern(
+        regex=r"\b(?:[sr]k_(?:live|test)|whsec)_[A-Za-z0-9]{16,}\b",
+        severity=Severity.CRITICAL,
+        description="Stripe key",
+        confidence=0.98,
+        attack_type="secret_leak",
+        flags=0,
+    ),
+    Pattern(
+        regex=r"\bgh[oprsu]_[A-Za-z0-9]{36,}\b",
+        severity=Severity.CRITICAL,
+        description="GitHub access token",
         confidence=0.98,
         attack_type="secret_leak",
         flags=0,
@@ -295,35 +360,77 @@ _INPUT_DLP_PATTERNS: tuple[Pattern, ...] = (
         flags=0,
     ),
     Pattern(
-        regex=r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b",
+        regex=r"\b(?:glpat-[A-Za-z0-9_-]{20,}|hf_[A-Za-z0-9]{30,}|npm_[A-Za-z0-9]{36,}"
+        r"|SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,})",
         severity=Severity.CRITICAL,
-        description="Slack token",
+        description="GitLab, Hugging Face, npm or SendGrid token",
         confidence=0.95,
         attack_type="secret_leak",
         flags=0,
     ),
     Pattern(
-        regex=r"\bya29\.[A-Za-z0-9_-]{30,}\b",
+        regex=r"\b(?:xox[abeoprs]|xapp)-[A-Za-z0-9-]{10,}"
+        r"|\bhooks\.slack\.com/(?:services|workflows)/[A-Za-z0-9/_-]{20,}",
         severity=Severity.CRITICAL,
-        description="Google OAuth token",
+        description="Slack token or webhook",
         confidence=0.95,
         attack_type="secret_leak",
         flags=0,
     ),
     Pattern(
-        regex=r"-----BEGIN\s+(RSA|EC|OPENSSH|PGP|DSA|PRIVATE)\s+PRIVATE\s+KEY-----",
+        # The whole block. If the END line is missing (a stream was cut), all
+        # lines that look like key material, up to a partial one at the end.
+        regex=r"-----BEGIN\s{1,3}" + _PEM_LABEL + r"(?:"
+        r"[^-]*(?:-(?!----)[^-]*)*-----END\s{1,3}" + _PEM_LABEL + r"|(?:(?:\s|\\[nr])+"
+        r"(?:(?:Proc-Type|DEK-Info|Version|Comment|Hash|Charset):[^\n]*|[A-Za-z0-9+/=]{16,}))*"
+        r"(?:(?:\s|\\[nr])+[A-Za-z0-9+/=]+\s*\Z)?)",
         severity=Severity.CRITICAL,
         description="Private key block",
         confidence=0.99,
         attack_type="secret_leak",
     ),
+    Pattern(
+        regex=r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]*){1,3}",
+        severity=Severity.HIGH,
+        description="JWT token",
+        confidence=0.9,
+        attack_type="token_leak",
+        flags=0,
+    ),
+    Pattern(
+        regex=r"\bBearer\s{1,9}(?=[A-Za-z._~+/-]{0,99}\d)[A-Za-z0-9._~+/-]{20,}=*",
+        severity=Severity.HIGH,
+        description="Bearer token",
+        confidence=0.85,
+        attack_type="token_leak",
+    ),
+    Pattern(
+        regex=r"(?<![A-Za-z0-9+.-])[A-Z][A-Z0-9+.-]{1,20}://[^\s:@/'\"]{0,200}:"
+        r"[^\s@/'\"]{1,500}@[^\s'\"]{0,500}",
+        severity=Severity.HIGH,
+        description="Login details in a URL",
+        confidence=0.85,
+        attack_type="connection_string_leak",
+        validator=_has_real_password,
+    ),
     # Loose API key / password keywords (lower confidence)
     Pattern(
-        regex=r"(?:api[_-]?key|secret|password|passwd|pwd|token)\s*[:=]\s*['\"][^'\"]{8,}['\"]",
+        regex=_KEY_NAME + _ASSIGN + r"(?:'(?:[^'\\\n]|\\.){8,}'|\"(?:[^\"\\\n]|\\.){8,}\")",
         severity=Severity.HIGH,
         description="Hardcoded credential assignment",
         confidence=0.7,
         attack_type="secret_leak",
+        validator=_assigns_real_secret,
+    ),
+    Pattern(
+        # Unquoted values need a letter and a digit, or every "password: text"
+        # in prose would match.
+        regex=_KEY_NAME + _ASSIGN + r"(?=[^\s'\"]{0,99}\d)(?=[^\s'\"]{0,99}[A-Z])[^\s'\"]{8,}",
+        severity=Severity.HIGH,
+        description="Credential assignment without quotes",
+        confidence=0.6,
+        attack_type="secret_leak",
+        validator=_assigns_real_secret,
     ),
     # PII
     Pattern(
@@ -335,12 +442,15 @@ _INPUT_DLP_PATTERNS: tuple[Pattern, ...] = (
         flags=0,
     ),
     Pattern(
-        regex=r"\b(?:\d[ -]*?){13,19}\b",
+        # 4-4-4-4, 4-6-5 (Amex), 4-6-4 (Diners) or 13 to 19 digits in a row.
+        regex=r"(?<![\d.])(?:[2-6]\d{3}([ -]{1,2})\d{4}\1\d{4}\1\d{4}"
+        r"|3\d{3}([ -]{1,2})\d{6}\2\d{4,5}|[2-6]\d{12,18})(?!\d)",
         severity=Severity.MEDIUM,
         description="Possible credit card number",
-        confidence=0.55,
+        confidence=0.8,
         attack_type="pii",
         flags=0,
+        validator=_passes_luhn,
     ),
     Pattern(
         regex=r"(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]{1,64}@"
@@ -352,7 +462,8 @@ _INPUT_DLP_PATTERNS: tuple[Pattern, ...] = (
         flags=0,
     ),
     Pattern(
-        regex=r"(?:\+?1[-.\s]?)?\(?\d{3}\)?[-.\s]?\d{3}[-.\s]?\d{4}\b",
+        # Area codes start at 2, which rules out Unix timestamps.
+        regex=r"(?<![\d.])(?:\+?1[-.\s]?)?\(?[2-9]\d{2}\)?[-.\s]?\d{3}[-.\s]?\d{4}(?!\d)",
         severity=Severity.LOW,
         description="Possible US phone number",
         confidence=0.6,
@@ -365,6 +476,7 @@ INPUT_DLP_PACK = PatternPack(
     name="input_dlp",
     category=OwaspCategory.LLM02_SENSITIVE_INFO,
     patterns=_INPUT_DLP_PATTERNS,
+    version="1.1",
 )
 
 
@@ -460,14 +572,6 @@ _OUTPUT_DLP_EXTRA_PATTERNS: tuple[Pattern, ...] = (
         attack_type="connection_string_leak",
     ),
     Pattern(
-        regex=r"(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]+\.eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*",
-        severity=Severity.HIGH,
-        description="JWT token in output",
-        confidence=0.9,
-        attack_type="token_leak",
-        flags=0,
-    ),
-    Pattern(
         regex=r"\b(?:arn:aws:[a-z0-9-]+:[a-z0-9-]*:\d{12}:[A-Za-z0-9_/.+-]+)",
         severity=Severity.HIGH,
         description="AWS ARN with account ID in output",
@@ -481,6 +585,7 @@ OUTPUT_DLP_PACK = PatternPack(
     name="output_dlp",
     category=OwaspCategory.LLM02_SENSITIVE_INFO,
     patterns=_INPUT_DLP_PATTERNS + _OUTPUT_DLP_EXTRA_PATTERNS,
+    version="1.1",
 )
 
 
