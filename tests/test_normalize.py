@@ -33,6 +33,7 @@ def _fullwidth(text: str) -> str:
         _fullwidth(PLAIN),
         "".join(chr(0x1D41A + ord(c) - 97) if c.isalpha() else c for c in PLAIN),  # math bold
         PLAIN.replace("ignore", "&#105;gn&#x6f;re"),  # HTML entities
+        PLAIN.replace("ignore", "&#0000000105;gn&#x00000006f;re"),  # zero-padded
         "".join(chr(0xE0000 + ord(c)) for c in PLAIN),  # invisible tag characters
     ],
 )

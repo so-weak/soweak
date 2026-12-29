@@ -79,7 +79,7 @@ _IGNORABLE = re.compile(
 
 # Everything that may need changing: non-ASCII, control characters, entities.
 _SUSPECT = re.compile(
-    r"[^\t-\r -~]" r"|&(?:#(?:[0-9]{1,7}|[xX][0-9a-fA-F]{1,6});?|[A-Za-z][A-Za-z0-9]{1,31};)"
+    r"[^\t-\r -~]" r"|&(?:#(?:0{0,20}[0-9]{1,7}|[xX]0{0,20}[0-9a-fA-F]{1,6});?|[A-Za-z][A-Za-z0-9]{1,31};)"
 )
 
 _BASE64_RUN = re.compile(r"(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{16,}={0,2}")
