@@ -11,9 +11,12 @@ import re
 import signal
 import time
 from collections.abc import Callable
+from functools import partial
 
 import pytest
 
+import soweak.output as output
+from soweak import Boundary, Context, Payload, RepetitionDetector
 from soweak.detectors import (
     OUTPUT_DLP_PACK,
     OUTPUT_HTML_PACK,
@@ -22,6 +25,7 @@ from soweak.detectors import (
     PROMPT_INJECTION_PACK,
     SYSTEM_PROMPT_EXTRACTION_PACK,
 )
+from soweak.output import is_safe_sql, sanitize_html
 
 SIZE = 100_000
 LIMIT_SECONDS = 2.0
@@ -101,8 +105,8 @@ SHAPES = [
 ]
 
 
-def cpu_seconds(run: Callable[[], object]) -> float:
-    """CPU time of ``run``, giving up soon after LIMIT_SECONDS."""
+def cpu_seconds(run: Callable[[], object], limit: float = LIMIT_SECONDS) -> float:
+    """CPU time of ``run``, giving up soon after ``limit``."""
 
     def give_up(*_: object) -> None:
         raise TimeoutError
@@ -110,7 +114,7 @@ def cpu_seconds(run: Callable[[], object]) -> float:
     has_timer = hasattr(signal, "ITIMER_VIRTUAL")  # not on Windows
     if has_timer:
         previous = signal.signal(signal.SIGVTALRM, give_up)
-        signal.setitimer(signal.ITIMER_VIRTUAL, LIMIT_SECONDS * 1.5)
+        signal.setitimer(signal.ITIMER_VIRTUAL, limit * 1.5)
     begin = time.process_time()
     try:
         run()
@@ -138,8 +142,69 @@ def test_pattern_is_linear(pattern) -> None:
 
     slow = []
     for shape in SHAPES:
-        seconds = cpu_seconds(lambda text=build(*shape): scan(text))
+        seconds = cpu_seconds(partial(scan, build(*shape)))
         if seconds > LIMIT_SECONDS:
             slow.append((shape, seconds))
             break
     assert not slow
+
+
+@pytest.mark.parametrize("installed", [False, True], ids=["bundled", "bleach"])
+@pytest.mark.parametrize(
+    "shape",
+    [
+        ("", "<"),
+        ("", "<a "),
+        ("", "</a"),
+        ("", "<b>"),
+        ("", "<li><ul>"),
+        ("", "<!--"),
+        ("", "<a href='x"),
+        ("", "<script>"),
+        ("<script>", "</"),
+        ("<a ", " x"),
+        ("<a ", " "),
+        ("", "&#x"),
+        ("&#", "9"),
+        ("&#", "0"),
+    ],
+)
+def test_sanitize_html_is_linear(shape, installed: bool, monkeypatch) -> None:
+    if installed:
+        pytest.importorskip("bleach")
+    monkeypatch.setattr(output, "_HAS_BLEACH", installed)
+    # bleach is linear on what it is given, but slower.
+    limit = LIMIT_SECONDS * (4 if installed else 1)
+    assert cpu_seconds(partial(sanitize_html, build(*shape)), limit) < limit
+
+
+@pytest.mark.parametrize("installed", [False, True], ids=["bundled", "sqlparse"])
+@pytest.mark.parametrize(
+    "shape",
+    [
+        ("SELECT ", "("),
+        ("SELECT ", "1,"),
+        ("SELECT 1", "; SELECT 1"),
+        ("SELECT '", "'"),
+        ("SELECT '", "\\"),
+        ("SELECT ", "$a$"),
+        ("SELECT ", "$a"),
+        ("SELECT ", "/*"),
+        ("SELECT 1 UNION", " "),
+        ("SELECT 1 OR", "("),
+        ("SELECT 1 ", "OR a"),
+        ("WITH x AS ", "("),
+    ],
+)
+def test_is_safe_sql_is_linear(shape, installed: bool, monkeypatch) -> None:
+    if installed:
+        pytest.importorskip("sqlparse")
+    monkeypatch.setattr(output, "_HAS_SQLPARSE", installed)
+    assert cpu_seconds(partial(is_safe_sql, build(*shape))) < LIMIT_SECONDS
+
+
+@pytest.mark.parametrize("shape", [("", "a"), ("", " "), ("", "ab"), ("", "a b c d e f "), ("", "-")])
+def test_repetition_detector_is_linear(shape) -> None:
+    detector = RepetitionDetector(window_size=SIZE)
+    payload = Payload(Boundary.OUTPUT, text=build(*shape) + "!")
+    assert cpu_seconds(lambda: list(detector.inspect(payload, Context()))) < LIMIT_SECONDS

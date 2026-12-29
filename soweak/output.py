@@ -259,26 +259,20 @@ def sanitize_html(
     so the result is safe between tags but not inside a ``<script>`` or an
     attribute. ``style`` attributes are not inspected: don't allow them.
 
-    When ``bleach`` is installed (``pip install soweak[output]``) it does the
-    work, and also closes tags that were left open. The bundled sanitizer runs
-    otherwise, and for text with thousands of tags, on which bleach is slow.
+    When ``bleach`` is installed (``pip install soweak[output]``) the result
+    goes through it as well, which also closes tags that were left open. Text
+    with thousands of tags skips that step, because bleach is slow on it.
     """
     attrs = DEFAULT_ALLOWED_ATTRS if allowed_attrs is None else allowed_attrs
-    text = _shorten_references(text)
-    if not _HAS_BLEACH or text.count("<") > _BLEACH_MAX_TAGS:
-        return _sanitize(text, allowed_tags, attrs)
-
-    def keep(tag: str, name: str, value: str) -> bool:
-        allowed = name in attrs.get(tag, ()) or name in attrs.get("*", ())
-        return allowed and _is_safe_attr(name.lower(), _unescape_attr(value))
-
-    cleaned: str = _bleach.clean(
-        text,
-        tags=list(allowed_tags),
-        attributes=keep,
-        protocols=list(_SAFE_URL_SCHEMES),
-        strip=True,
-    )
+    cleaned = _sanitize(_shorten_references(text), allowed_tags, attrs)
+    if _HAS_BLEACH and cleaned.count("<") <= _BLEACH_MAX_TAGS:
+        cleaned = _bleach.clean(
+            cleaned,
+            tags=list(allowed_tags),
+            attributes={tag: list(names) for tag, names in attrs.items()},
+            protocols=list(_SAFE_URL_SCHEMES),
+            strip=True,
+        )
     return cleaned
 
 
@@ -359,7 +353,7 @@ _WITH_PARTS = re.compile(r"[()]|\b(?:SELECT|INSERT|UPDATE|DELETE|MERGE|REPLACE|V
 _DDL_IN_CODE = re.compile(rf"\b(?:{'|'.join(sorted(_DDL))})\s", re.IGNORECASE)
 _CONSTANT = r"(?:\d+(?:\.\d+)?|'\d+')"
 _SUSPICIOUS_IN_CODE = re.compile(
-    r"\bUNION\s+(?:(?:ALL|DISTINCT)\s*)?[\s(]*SELECT\b"
+    r"\bUNION[\s(]+(?:(?:ALL|DISTINCT)[\s(]+)?SELECT\b"
     # OR 1=1, OR 'a'='a', OR id=id, OR TRUE
     r"|\bOR\b[\s(]*(?:NOT\b[\s(]*)?(?:"
     rf"{_CONSTANT}\s*(?:[<>=!]{{1,3}}|\bLIKE\b)\s*{_CONSTANT}"

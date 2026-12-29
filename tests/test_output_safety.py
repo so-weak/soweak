@@ -171,8 +171,7 @@ def test_plain_text_is_escaped_not_dropped(html_backend: str) -> None:
     assert sanitize_html("I <3 you & 2 < 3") == "I &lt;3 you &amp; 2 &lt; 3"
 
 
-def test_an_unfinished_tag_or_comment_keeps_the_text(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(output, "_HAS_BLEACH", False)
+def test_an_unfinished_tag_or_comment_keeps_the_text(html_backend: str) -> None:
     assert sanitize_html("if x <y then stop") == "if x &lt;y then stop"
     assert sanitize_html("a <!-- b") == "a &lt;!-- b"
     assert sanitize_html('a <a href="b') == 'a &lt;a href="b'
