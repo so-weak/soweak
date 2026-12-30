@@ -108,25 +108,27 @@ class _StoredBudget:
     def store(self) -> CounterStore:
         return self._store
 
-    def _key(self, scope: str) -> str:
-        return f"{self._name}:{scope}"
+    # A caller without a user id is "default", as in the enforcers.
 
-    def _overage_key(self, scope: str) -> str:
+    def _key(self, scope: str | None) -> str:
+        return f"{self._name}:{scope or 'default'}"
+
+    def _overage_key(self, scope: str | None) -> str:
         # Doesn't start with ``name:``, so no scope can be named to match it.
-        return f"{self._name}!overage:{scope}"
+        return f"{self._name}!overage:{scope or 'default'}"
 
-    def _overage(self, scope: str) -> float:
+    def _overage(self, scope: str | None) -> float:
         """Refused charges: spent already, but kept out of ``consumed``."""
         return self._store.get(self._overage_key(scope))
 
-    def _add(self, scope: str, amount: float, preflight: bool) -> float:
+    def _add(self, scope: str | None, amount: float, preflight: bool) -> float:
         limit = self._limit - self._overage(scope) if preflight else self._limit
         new = self._store.add(self._key(scope), amount, limit=limit)
         if new is None:
             attempted = self._store.get(self._key(scope)) + amount
             if not preflight:
                 self._store.add(self._overage_key(scope), amount)
-            raise BudgetExceededError(self._name, scope, self._limit, attempted)
+            raise BudgetExceededError(self._name, scope or "default", self._limit, attempted)
         return new
 
     def reset(self, scope: str | None = None) -> None:
@@ -136,8 +138,8 @@ class _StoredBudget:
         scope of budget ``"a"`` also resets a budget named ``"a:..."``.
         """
         if scope is None:
-            self._store.reset_prefix(self._key(""))
-            self._store.reset_prefix(self._overage_key(""))
+            self._store.reset_prefix(f"{self._name}:")
+            self._store.reset_prefix(f"{self._name}!overage:")
         else:
             self._store.reset(self._key(scope))
             self._store.reset(self._overage_key(scope))
@@ -174,9 +176,11 @@ class TokenBudget(_StoredBudget):
     def limit(self) -> int:
         return int(self._limit)
 
-    def charge(self, scope: str, tokens: int, *, preflight: bool = False) -> int:
+    def charge(self, scope: str | None, tokens: int, *, preflight: bool = False) -> int:
         """Charge ``tokens`` against ``scope``. Returns new total. Raises
         :class:`BudgetExceededError` if the charge would exceed the limit.
+        Without a scope (None or ``""``) it is ``"default"``, the one that
+        :class:`BudgetEnforcer` checks for callers without a user id.
 
         By default the tokens are taken as already spent: after a refused
         charge ``remaining`` is 0, while ``consumed`` keeps the last total that
@@ -186,10 +190,10 @@ class TokenBudget(_StoredBudget):
             raise ValueError("tokens must be non-negative")
         return int(self._add(scope, float(tokens), preflight))
 
-    def consumed(self, scope: str) -> int:
+    def consumed(self, scope: str | None) -> int:
         return int(self._store.get(self._key(scope)))
 
-    def remaining(self, scope: str) -> int:
+    def remaining(self, scope: str | None) -> int:
         return max(0, int(self._limit - self.consumed(scope) - self._overage(scope)))
 
 
@@ -280,7 +284,7 @@ class CostBudget(_StoredBudget):
 
     def charge(
         self,
-        scope: str,
+        scope: str | None,
         model: str,
         input_tokens: int,
         output_tokens: int,
@@ -296,10 +300,10 @@ class CostBudget(_StoredBudget):
         cost = self._cost_of(model, input_tokens, output_tokens)
         return self._add(scope, cost, preflight)
 
-    def consumed(self, scope: str) -> float:
+    def consumed(self, scope: str | None) -> float:
         return float(self._store.get(self._key(scope)))
 
-    def remaining(self, scope: str) -> float:
+    def remaining(self, scope: str | None) -> float:
         return max(0.0, self._limit - self.consumed(scope) - self._overage(scope))
 
 

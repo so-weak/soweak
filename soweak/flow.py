@@ -88,7 +88,12 @@ _INVISIBLE = dict.fromkeys(
 )
 _TOKEN = re.compile(r"[^\W_]+")
 
-_NAME_AND_ADDRESS = re.compile(r"""(?:"[^"]*"|[^<>@,;"]{0,200})<\s*([^<>\s@]{1,64}@[^<>\s]+)\s*>""")
+#: The name in 'Bob O'Hara (Sales) <bob@x.com>'. One that could be an address or
+#: a URL itself, as in "https://evil.com/?d=<bob@x.com>", isn't only a name.
+_NAME_AND_ADDRESS = re.compile(
+    r"""(?:^|(?<=[,;]))\s*(?:"[^"@?#\\]*"|[^<>@,;"?#\\]{0,200})"""
+    r"""<\s*([^<>\s@]{1,64}@[^<>\s]+)\s*>"""
+)
 _EMAIL = re.compile(r"""([^\s@<>,;:"'()\[\]/?&=]{1,64})@((?:[\w\-]{1,63}\.){0,8}[\w\-]{1,63})""")
 _URL = re.compile(r"""//([^\s<>"'/?#]{1,512})([^\s<>"'?#]{0,2048})""")
 _DOMAIN = re.compile(

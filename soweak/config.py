@@ -436,6 +436,41 @@ def build_policy(
     return builder.build()
 
 
+def _no_repeated_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    """JSON and YAML parsers keep the last of two equal keys, and with it only
+    one of two ``rules:`` sections."""
+    data = dict(pairs)
+    if len(data) < len(pairs):
+        names = [key for key, _ in pairs]
+        repeated = next(key for key in names if names.count(key) > 1)
+        raise ValueError(f"key {repeated!r} is there twice")
+    return data
+
+
+def _load_yaml(yaml: Any, text: str) -> Any:
+    seen: set[int] = set()  # an alias is the same node again
+
+    def check(node: Any) -> None:
+        if id(node) in seen or isinstance(node, yaml.ScalarNode) or node is None:
+            return
+        seen.add(id(node))
+        if isinstance(node, yaml.MappingNode):
+            keys: set[Any] = set()
+            for key, value in node.value:
+                name = (key.tag, key.value) if isinstance(key, yaml.ScalarNode) else id(key)
+                if name in keys:
+                    line = key.start_mark.line + 1
+                    raise ValueError(f"line {line}: key {key.value!r} is there twice")
+                keys.add(name)
+                check(value)
+        else:
+            for item in node.value:
+                check(item)
+
+    check(yaml.compose(text, Loader=yaml.SafeLoader))
+    return yaml.safe_load(text)
+
+
 def load_policy(
     path: str | Path,
     format: str | None = None,
@@ -459,9 +494,9 @@ def load_policy(
             import yaml  # type: ignore[import-not-found,import-untyped]
         except ImportError as e:  # pragma: no cover - optional dep
             raise ImportError("YAML policy support requires `pip install soweak[yaml]`.") from e
-        data = yaml.safe_load(text)
+        data = _load_yaml(yaml, text)
     elif fmt == "json":
-        data = json.loads(text)
+        data = json.loads(text, object_pairs_hook=_no_repeated_keys)
     else:
         raise ValueError(f"unsupported policy format: {fmt!r}")
     if not isinstance(data, Mapping):

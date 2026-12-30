@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 import pytest
@@ -20,6 +21,7 @@ from soweak.config import (
     DEFAULT_DETECTOR_REGISTRY,
     DEFAULT_ENFORCER_REGISTRY,
     from_spec,
+    load_policy,
 )
 
 
@@ -264,3 +266,53 @@ def test_flow_from_a_spec():
 def test_mistakes_in_link_and_flow_rules_are_errors(detector, name):
     with pytest.raises(ValueError, match=name):
         _build(detector=detector, enforcer={"type": "block"}, boundary="output")
+
+
+# --- a key that is there twice -------------------------------------------------
+
+RULES = """
+version: 1
+rules:
+  - boundary: input
+    detectors: [{type: prompt_injection}]
+    enforcer: {type: block}
+"""
+
+
+@pytest.mark.parametrize(
+    ("text", "key"),
+    [
+        (RULES + RULES.replace("version: 1\n", ""), "rules"),
+        (RULES + "    enforcer: {type: log_only}\n", "enforcer"),
+        (RULES.replace("{type: block}", "{type: block, type: log_only}"), "type"),
+    ],
+)
+def test_repeated_key_in_yaml_is_an_error(tmp_path, text, key):
+    pytest.importorskip("yaml")
+    path = tmp_path / "policy.yaml"
+    path.write_text(text)
+    with pytest.raises(ValueError, match=rf"line \d+.*{key!r}.*twice"):
+        load_policy(path)
+
+
+def test_yaml_may_override_a_merged_key(tmp_path):
+    pytest.importorskip("yaml")
+    path = tmp_path / "policy.yaml"
+    path.write_text(
+        "version: 1\n"
+        "rules:\n"
+        "  - &rule {boundary: input, detectors: [{type: prompt_injection}], enforcer: {type: log_only}}\n"
+        "  - &next {<<: *rule, enforcer: {type: block}}\n"
+        "  - {<<: *next, boundary: retrieval}\n"
+    )
+    assert [r.boundary.value for r in load_policy(path).rules] == ["input", "input", "retrieval"]
+
+
+def test_repeated_key_in_json_is_an_error(tmp_path):
+    rule = json.dumps(_rule({"type": "prompt_injection"}, boundary="input"))
+    path = tmp_path / "policy.json"
+    path.write_text(f'{{"version": 1, "rules": [{rule}], "rules": []}}')
+    with pytest.raises(ValueError, match="'rules'.*twice"):
+        load_policy(path)
+    path.write_text(f'{{"version": 1, "rules": [{rule}]}}')
+    assert len(load_policy(path).rules) == 1

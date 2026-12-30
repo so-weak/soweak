@@ -337,3 +337,32 @@ async def test_enforcers_keep_store_io_off_the_event_loop(tmp_path):
         assert (await limiter.adecide(payload, [], ctx)).action is Action.BLOCK
     assert len(threads) >= 3
     assert loop_thread not in threads
+
+
+@pytest.mark.parametrize("scope", [None, ""])
+def test_usage_without_a_user_counts_against_the_limit(scope):
+    """``budget.charge(scope=ctx.user_id, ...)`` for a caller who isn't logged in."""
+    ctx = Context(user_id=scope)
+    tokens = TokenBudget(limit=10)
+    cost = CostBudget(limit_usd=1.0, pricing={"m": ModelPricing(1.0, 1.0)})
+    charges = {
+        tokens: lambda: tokens.charge(scope=ctx.user_id, tokens=10),
+        cost: lambda: cost.charge(ctx.user_id, "m", input_tokens=1000, output_tokens=0),
+    }
+    for budget, charge in charges.items():
+        pipeline = Pipeline(PolicyBuilder().on_input().enforce(BudgetEnforcer(budget)).build())
+        assert pipeline.check_input("hi", ctx).allowed
+        charge()
+        assert pipeline.check_input("hi", ctx).blocked
+        assert budget.remaining(ctx.user_id) == budget.remaining("default") == 0
+        with pytest.raises(BudgetExceededError):
+            charge()
+        assert pipeline.check_input("hi", Context(user_id="u")).allowed
+
+
+def test_reset_of_every_scope_includes_usage_without_a_user():
+    budget = TokenBudget(limit=10)
+    budget.charge(None, 10)
+    budget.charge("u", 10)
+    budget.reset()
+    assert budget.consumed(None) == budget.consumed("u") == 0
