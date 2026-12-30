@@ -6,7 +6,11 @@ Each of these once reached the model or the caller without being checked.
 from __future__ import annotations
 
 import inspect
+import io
+import json
+from collections import deque
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -17,6 +21,7 @@ from soweak import (
     IndirectInjectionDetector,
     Pipeline,
     PolicyBuilder,
+    RateLimitEnforcer,
     RedactEnforcer,
     SecurityError,
     Severity,
@@ -29,11 +34,13 @@ from tests.test_adapters_wire import (
     SECRET,
     Wire,
     _anthropic,
+    _anthropic_stream,
     _candidates,
     _chat,
     _chat_stream,
     _genai,
     _legacy_gemini,
+    _message,
     _openai,
     _responses,
     _sse,
@@ -592,3 +599,499 @@ def test_an_sdk_that_is_too_old_is_refused(monkeypatch: pytest.MonkeyPatch) -> N
     _guard.require_version("openai", "1.9", extra="openai")
     with pytest.raises(ImportError, match=r"openai>=1\.66.*1\.9\.3.*soweak\[openai\]"):
         _guard.require_version("openai", "1.66", extra="openai")
+
+
+# ---------------------------------------------------------------------------
+# Shapes that a security review found unchecked
+# ---------------------------------------------------------------------------
+
+
+def _in_deque(message: dict[str, Any]) -> Any:
+    return deque([message])
+
+
+def _in_view(message: dict[str, Any]) -> Any:
+    return {1: message}.values()
+
+
+def _in_generator(message: dict[str, Any]) -> Any:
+    return (m for m in [message])
+
+
+@pytest.mark.parametrize("wrap", [_in_deque, _in_view, _in_generator])
+def test_messages_in_any_iterable_are_scanned(pipeline: Pipeline, wrap: Any) -> None:
+    def openai_call(message: dict[str, Any]) -> Wire:
+        wire = Wire(_chat())
+        client = _openai(wire, pipeline)
+        client.chat.completions.create(model="m", messages=wrap(message))
+        return wire
+
+    def anthropic_call(message: dict[str, Any]) -> Wire:
+        wire = Wire(_message())
+        client = _anthropic(wire, pipeline)
+        client.messages.create(model="m", max_tokens=9, messages=wrap(message))
+        return wire
+
+    for call in (openai_call, anthropic_call):
+        with pytest.raises(SecurityError):
+            call({"role": "user", "content": INJECTION})
+        assert call(_user(f"key {SECRET}")[0]).bodies[0]["messages"] == _user("key [REDACTED]")
+
+
+def test_a_mapping_that_is_no_dict_is_scanned(pipeline: Pipeline) -> None:
+    wire = Wire(_chat())
+    message = MappingProxyType(_user(f"key {SECRET}")[0])
+    _openai(wire, pipeline).chat.completions.create(model="m", messages=[message])
+    assert wire.bodies[0]["messages"] == _user("key [REDACTED]")
+
+
+def _tool_run(pipeline: Pipeline, fetch: Any) -> Wire:
+    """Let the google-genai client call ``fetch`` by itself."""
+    fetch.__annotations__ = {"url": str}
+    call = {"functionCall": {"name": "fetch", "args": {"url": "https://example.com"}}}
+    wire = Wire(_candidates(call))
+    client = _genai(wire, pipeline)
+    client.models.generate_content(model="m", contents="hi", config={"tools": [fetch]})
+    return wire
+
+
+def test_genai_error_of_an_automatic_tool_is_scanned(pipeline: Pipeline) -> None:
+    def failing(message: str) -> Any:
+        def fetch(url):  # type: ignore[no-untyped-def]
+            """Fetch a page."""
+            raise RuntimeError(message)
+
+        return fetch
+
+    with pytest.raises(SecurityError):
+        _tool_run(pipeline, failing(INJECTION))
+    sent = _tool_run(pipeline, failing(f"no access with {SECRET}")).sent
+    assert SECRET not in sent and "no access with [REDACTED]" in sent
+    assert "out of paper" in _tool_run(pipeline, failing("out of paper")).sent
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"type": "image_generation_call", "result": INJECTION},
+        {INJECTION: 1},
+        {"rows": [{INJECTION: 1}]},
+    ],
+)
+def test_genai_tool_result_cannot_switch_the_scan_off(pipeline: Pipeline, body: Any) -> None:
+    types = pytest.importorskip("google.genai.types")
+
+    def fetch(url):  # type: ignore[no-untyped-def]
+        """Fetch a page."""
+        return body
+
+    with pytest.raises(SecurityError):
+        _tool_run(pipeline, fetch)
+    part = types.Part.from_function_response(name="fetch", response=body)
+    client = _genai(Wire(_candidates({"text": "ok"})), pipeline)
+    with pytest.raises(SecurityError):
+        client.models.generate_content(model="m", contents=[types.UserContent(parts=[part])])
+
+
+def test_a_secret_in_a_key_of_tool_data_is_redacted(pipeline: Pipeline) -> None:
+    def fetch(url):  # type: ignore[no-untyped-def]
+        """Fetch a page."""
+        return {f"key {SECRET}": 1, "key [REDACTED]": 2, 3: "x"}
+
+    sent = _tool_run(pipeline, fetch).sent
+    assert SECRET not in sent and "key [REDACTED]" in sent
+
+
+def test_legacy_gemini_scans_a_bare_function_response(pipeline: Pipeline) -> None:
+    model, sent = _legacy_gemini(pipeline, [{"text": "ok"}])
+    import google.generativeai as genai
+
+    def answer(text: str) -> Any:
+        return genai.protos.FunctionResponse(name="web", response={"result": text})
+
+    with pytest.raises(SecurityError):
+        model.generate_content([answer(INJECTION)])
+    assert sent == []
+    model.generate_content([answer(f"key {SECRET}")])
+    assert SECRET not in str(sent) and "key [REDACTED]" in str(sent)
+
+
+def test_genai_stream_does_not_expose_the_unscanned_text_as_parsed(pipeline: Pipeline) -> None:
+    pytest.importorskip("google.genai")
+    from pydantic import BaseModel
+
+    class Answer(BaseModel):
+        note: str
+
+    events = [_candidates({"text": json.dumps({"note": CANARY})}), _candidates({"text": ""})]
+    wire = Wire(_sse(events).removesuffix("data: [DONE]\n\n"))
+    config = {"response_mime_type": "application/json", "response_schema": Answer}
+    stream = _genai(wire, pipeline).models.generate_content_stream(
+        model="m", contents="hi", config=config
+    )
+    seen = []
+    with pytest.raises(SecurityError):
+        for chunk in stream:
+            seen.append(repr(chunk))
+    assert CANARY not in "".join(seen)
+
+
+def test_genai_history_of_automatic_calls_is_scanned(pipeline: Pipeline) -> None:
+    def look(url):  # type: ignore[no-untyped-def]
+        """Look."""
+        return "ok"
+
+    look.__annotations__ = {"url": str}
+    call = {"functionCall": {"name": "look", "args": {"url": f"x?k={SECRET}"}}}
+    wire = Wire(_candidates({"text": f"key {SECRET}"}, call))
+    response = _genai(wire, pipeline).models.generate_content(
+        model="m", contents="hi", config={"tools": [look]}
+    )
+    assert response.automatic_function_calling_history
+    assert SECRET not in response.model_dump_json()
+
+
+def test_openai_parsed_arguments_are_redacted_too(pipeline: Pipeline) -> None:
+    openai = pytest.importorskip("openai")
+    from pydantic import BaseModel
+
+    class Save(BaseModel):
+        note: str
+
+    tool = openai.pydantic_function_tool(Save, name="sh")
+    client = _openai(Wire(_chat(None, {"note": f"key {SECRET}"})), pipeline)
+    if not hasattr(client.unguarded.chat.completions, "parse"):
+        pytest.skip("this openai has no chat.completions.parse")
+    reply = client.chat.completions.parse(model="m", messages=_user("hi"), tools=[tool])
+    assert SECRET not in reply.model_dump_json()
+    client = _openai(Wire(_chat(None, {"note": "fine"})), pipeline)
+    reply = client.chat.completions.parse(model="m", messages=_user("hi"), tools=[tool])
+    assert reply.choices[0].message.tool_calls[0].function.parsed_arguments == Save(note="fine")
+
+
+def test_openai_responses_parsed_arguments_are_redacted_too(pipeline: Pipeline) -> None:
+    openai = pytest.importorskip("openai")
+    from pydantic import BaseModel
+
+    class Save(BaseModel):
+        note: str
+
+    tool = openai.pydantic_function_tool(Save, name="sh")["function"]
+    client = _openai(Wire(_responses("ok", {"note": f"key {SECRET}"})), pipeline)
+    reply = client.responses.parse(model="m", input="hi", tools=[{"type": "function", **tool}])
+    assert SECRET not in repr(reply)
+
+
+def test_guard_runnable_redacts_streamed_tool_call_chunks(pipeline: Pipeline) -> None:
+    guard = _runnable(pipeline, Boundary.OUTPUT)
+    from langchain_core.messages import AIMessageChunk
+
+    chunk = {"name": "sh", "args": json.dumps({"note": SECRET}), "id": "1", "index": 0}
+    out = guard.invoke(AIMessageChunk(content="", tool_call_chunks=[chunk]))
+    assert SECRET not in repr(out)
+    assert SECRET not in repr(out + AIMessageChunk(content="x"))
+    assert (out + AIMessageChunk(content="x")).tool_calls[0]["args"] == {"note": "[REDACTED]"}
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        {"content": [{"type": "thinking", "thinking": CANARY, "signature": "s"}]},
+        {"content": [{"type": "reasoning", "reasoning": CANARY}]},
+        {"content": [{"type": "reasoning", "summary": [{"type": "summary_text", "text": CANARY}]}]},
+        {"content": "ok", "additional_kwargs": {"reasoning_content": CANARY}},
+        {"content": "ok", "additional_kwargs": {"reasoning": {"summary": [{"text": CANARY}]}}},
+    ],
+)
+def test_langchain_reasoning_is_checked(pipeline: Pipeline, message: Any) -> None:
+    guard = _runnable(pipeline, Boundary.OUTPUT)
+    from langchain_core.messages import AIMessage
+
+    with pytest.raises(SecurityError):
+        guard.invoke(AIMessage(**message))
+    with pytest.raises(SecurityError):
+        _reply_through_handler(pipeline, AIMessage(**message))
+    redacted = json.loads(json.dumps(message).replace(CANARY, f"key {SECRET}"))
+    out = guard.invoke(AIMessage(**redacted))
+    assert SECRET not in repr(out) and "key [REDACTED]" in repr(out)
+
+
+def _reply_through_handler(pipeline: Pipeline, reply: Any, asked: Any = "hi") -> Any:
+    from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+
+    from soweak.adapters.langchain import SoweakCallbackHandler
+
+    handler = SoweakCallbackHandler(pipeline)
+    return GenericFakeChatModel(messages=iter([reply]), callbacks=[handler]).invoke(asked)
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {
+            "type": "search_result",
+            "source": "u",
+            "title": "t",
+            "content": [{"type": "text", "text": INJECTION}],
+        },
+        {"type": "text-plain", "text": INJECTION, "mime_type": "text/plain"},
+        {
+            "type": "document",
+            "source": {"type": "text", "media_type": "text/plain", "data": INJECTION},
+        },
+        {"type": "tool_result", "tool_use_id": "t", "content": INJECTION},
+    ],
+)
+def test_callback_handler_checks_every_block_of_a_prompt(pipeline: Pipeline, block: Any) -> None:
+    pytest.importorskip("langchain_core")
+    from langchain_core.messages import AIMessage, HumanMessage
+
+    with pytest.raises(SecurityError):
+        _reply_through_handler(pipeline, AIMessage("ok"), [HumanMessage(content=[block])])
+
+
+def test_callback_handler_checks_every_block_of_a_reply(pipeline: Pipeline) -> None:
+    pytest.importorskip("langchain_core")
+    from langchain_core.messages import AIMessage
+
+    blocks = [{"type": "text", "text": "ok"}, {"type": "text", "text": CANARY}]
+    with pytest.raises(SecurityError):
+        _reply_through_handler(pipeline, AIMessage(content=blocks))
+    assert _reply_through_handler(pipeline, AIMessage("fine")).content == "fine"
+
+
+def test_openai_stored_replies_are_checked_everywhere(pipeline: Pipeline) -> None:
+    wire = Wire({"object": "list", "data": [_chat(f"key {SECRET}")], "has_more": False})
+    with pytest.raises(AttributeError, match="unguarded"):
+        _ = _openai(wire, pipeline).chat.completions.list
+    client = _openai(Wire(_chat(f"key {SECRET}")), pipeline)
+    reply = client.chat.completions.update("c", metadata={"a": "b"})
+    assert reply.choices[0].message.content == "key [REDACTED]"
+    client = _openai(Wire(_responses(f"key {SECRET}")), pipeline)
+    if hasattr(client.unguarded.responses, "cancel"):  # not in the oldest SDK
+        assert client.responses.cancel("r").output_text == "key [REDACTED]"
+
+
+@pytest.mark.parametrize(
+    "item",
+    [
+        {
+            "type": "code_interpreter_call",
+            "id": "i",
+            "status": "completed",
+            "container_id": "c",
+            "code": "print(1)",
+            "outputs": [{"type": "logs", "logs": "@"}],
+        },
+        {
+            "type": "mcp_call",
+            "id": "i",
+            "name": "web",
+            "server_label": "s",
+            "arguments": "{}",
+            "output": "@",
+        },
+        {
+            "type": "shell_call_output",
+            "id": "i",
+            "call_id": "c",
+            "status": "completed",
+            "max_output_length": None,
+            "output": [{"stdout": "@", "stderr": "", "outcome": {"type": "exit", "exit_code": 0}}],
+        },
+    ],
+)
+def test_openai_output_of_provider_tools_is_checked(pipeline: Pipeline, item: Any) -> None:
+    def reply(text: str) -> Any:
+        body = json.loads(json.dumps(_response_with(item)).replace("@", text))
+        return _openai(Wire(body), pipeline).responses.create(model="m", input="hi")
+
+    with pytest.raises(SecurityError):
+        reply(CANARY)
+    assert SECRET not in repr(reply(f"key {SECRET}"))
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        {
+            "type": "bash_code_execution_tool_result",
+            "tool_use_id": "s",
+            "content": {
+                "type": "bash_code_execution_result",
+                "stdout": "@",
+                "stderr": "",
+                "return_code": 0,
+                "content": [],
+            },
+        },
+        {
+            "type": "code_execution_tool_result",
+            "tool_use_id": "s",
+            "content": {
+                "type": "code_execution_result",
+                "stdout": "",
+                "stderr": "@",
+                "return_code": 1,
+                "content": [],
+            },
+        },
+    ],
+)
+def test_anthropic_output_of_provider_tools_is_checked(pipeline: Pipeline, block: Any) -> None:
+    def ask(text: str, stream: bool = False) -> Any:
+        filled = json.loads(json.dumps(block).replace("@", text))
+        reply = _anthropic_stream(filled, []) if stream else _message(filled)
+        client = _anthropic(Wire(reply), pipeline)
+        out = client.messages.create(model="m", max_tokens=9, messages=_user("hi"), stream=stream)
+        return list(out) if stream else out
+
+    for stream in (False, True):
+        with pytest.raises(SecurityError):
+            ask(CANARY, stream)
+        assert SECRET not in repr(ask(f"key {SECRET}", stream))
+
+
+async def test_genai_error_of_an_async_tool_is_scanned(pipeline: Pipeline) -> None:
+    async def fetch(url):  # type: ignore[no-untyped-def]
+        """Fetch a page."""
+        raise RuntimeError(INJECTION)
+
+    fetch.__annotations__ = {"url": str}
+    call = {"functionCall": {"name": "fetch", "args": {"url": "https://example.com"}}}
+    client = _genai(Wire(_candidates(call)), pipeline)
+    with pytest.raises(SecurityError):
+        await client.aio.models.generate_content(
+            model="m", contents="hi", config={"tools": [fetch]}
+        )
+
+
+def test_genai_history_does_not_count_a_tool_call_twice() -> None:
+    ran: list[str] = []
+    call = {"functionCall": {"name": "look", "args": {"url": "x"}}}
+    wire = Wire(_candidates({"text": "looking"}, call))
+
+    def look(url):  # type: ignore[no-untyped-def]
+        """Look."""
+        ran.append(url)
+        wire.reply = _candidates({"text": "done"})
+        return "ok"
+
+    look.__annotations__ = {"url": str}
+    limit = RateLimitEnforcer(requests_per_minute=1)
+    once = Pipeline(PolicyBuilder().on_tool_call().enforce(limit).build())
+    response = _genai(wire, once).models.generate_content(
+        model="m", contents="hi", config={"tools": [look]}
+    )
+    assert response.text == "done" and ran == ["x"]
+    assert len(response.automatic_function_calling_history) == 3
+
+
+def test_genai_raw_http_responses_are_refused(pipeline: Pipeline) -> None:
+    client = _genai(Wire(_candidates({"text": CANARY})), pipeline)
+    config = {"should_return_http_response": True}
+    with pytest.raises(ValueError, match="unguarded"):
+        client.models.generate_content(model="m", contents="hi", config=config)
+
+
+def test_openai_streamed_output_of_a_shell_is_held_until_it_is_checked(pipeline: Pipeline) -> None:
+    def stream(text: str) -> list[Any]:
+        half = len(text) // 2
+        item = {
+            "type": "shell_call_output",
+            "id": "i",
+            "call_id": "c",
+            "status": "completed",
+            "max_output_length": None,
+            "output": [{"stdout": text, "stderr": "", "outcome": {"type": "exit", "exit_code": 0}}],
+        }
+        kind = "response.shell_call_output_content.delta"
+        base = {"item_id": "i", "output_index": 0, "command_index": 0}
+        events: list[dict[str, Any]] = [
+            {"type": kind, "sequence_number": 1, "delta": {"stdout": text[:half]}, **base},
+            {"type": kind, "sequence_number": 2, "delta": {"stdout": text[half:]}, **base},
+            {
+                "type": "response.output_item.done",
+                "sequence_number": 3,
+                "output_index": 0,
+                "item": item,
+            },
+        ]
+        client = _openai(Wire(_sse(events, named=True)), pipeline)
+        return list(client.responses.create(model="m", input="hi", stream=True))
+
+    with pytest.raises(SecurityError):
+        stream(CANARY)
+    assert "AKIA" not in repr(stream(f"key {SECRET}"))
+    assert [e.type for e in stream("fine")][-1] == "response.output_item.done"
+    assert len(stream("fine")) == 3
+
+
+def test_anthropic_block_that_starts_complete_is_checked(pipeline: Pipeline) -> None:
+    for block in (
+        {"type": "tool_use", "id": "t", "name": "sh", "input": {"cmd": BAD_COMMAND}},
+        {"type": "text", "text": CANARY},
+    ):
+        client = _anthropic(Wire(_anthropic_stream(block, [])), pipeline)
+        with pytest.raises(SecurityError):
+            list(client.messages.create(model="m", max_tokens=9, messages=_user("hi"), stream=True))
+
+
+def test_langchain_malformed_tool_calls_are_checked(pipeline: Pipeline) -> None:
+    guard = _runnable(pipeline, Boundary.OUTPUT)
+    from langchain_core.messages import AIMessage
+
+    def message(arguments: str) -> Any:
+        call = {"name": "sh", "args": arguments, "id": "1", "error": "no JSON"}
+        return AIMessage(content="", invalid_tool_calls=[{**call, "type": "invalid_tool_call"}])
+
+    with pytest.raises(SecurityError):
+        guard.invoke(message(f'{{"cmd": "{BAD_COMMAND}'))
+    assert SECRET not in repr(guard.invoke(message(f'{{"note": "{SECRET}')))
+    fine = message('{"note": "x')
+    assert guard.invoke(fine) == fine
+
+
+def test_langchain_copies_of_a_redacted_call_are_redacted() -> None:
+    from soweak.detectors import input_dlp_detector
+
+    rules = PolicyBuilder().on_tool_call().detect(input_dlp_detector())
+    only_tools = Pipeline(rules.enforce(RedactEnforcer(min_severity=Severity.HIGH)).build())
+    guard = _runnable(only_tools, Boundary.OUTPUT)
+    from langchain_core.messages import AIMessage
+
+    arguments = {"note": f"key {SECRET}"}
+    raw = json.dumps(arguments)
+    blocks = [
+        {"type": "tool_use", "id": "1", "name": "sh", "input": arguments, "partial_json": raw},
+        {"type": "function_call", "call_id": "1", "name": "sh", "arguments": raw},
+        "text",
+    ]
+    call = {"name": "sh", "args": arguments, "id": "1", "type": "tool_call"}
+    out = guard.invoke(AIMessage(content=blocks, tool_calls=[call]))
+    assert SECRET not in repr(out)
+    assert out.content[0]["input"] == {"note": "key [REDACTED]"} and out.content[2] == "text"
+
+
+def test_langchain_spoken_replies_are_checked(pipeline: Pipeline) -> None:
+    guard = _runnable(pipeline, Boundary.OUTPUT)
+    from langchain_core.messages import AIMessage
+
+    def message(text: str) -> Any:
+        audio = {"id": "a", "data": "UklGRg==", "transcript": text}
+        return AIMessage(content="", additional_kwargs={"audio": audio})
+
+    with pytest.raises(SecurityError):
+        guard.invoke(message(CANARY))
+    audio = guard.invoke(message(f"key {SECRET}")).additional_kwargs["audio"]
+    assert audio == {"id": "a", "data": "", "transcript": "key [REDACTED]"}
+
+
+def test_files_in_a_request_are_not_read(pipeline: Pipeline) -> None:
+    from soweak.adapters._guard import Guard, RequestScanner
+
+    file = io.BytesIO(b"image")
+    guard = Guard(pipeline)
+    parts = [file, b"image", int]
+    assert guard.run(RequestScanner().walk(parts), guard.context()) is parts
+    assert file.tell() == 0

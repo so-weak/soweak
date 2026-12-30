@@ -11,9 +11,10 @@ from __future__ import annotations
 import copy
 import functools
 import inspect
+import io
 import json
 import re
-from collections.abc import AsyncIterator, Callable, Generator, Iterator
+from collections.abc import AsyncIterator, Callable, Generator, Iterable, Iterator, Mapping
 from dataclasses import replace
 from importlib.metadata import PackageNotFoundError, version
 from typing import Any, Protocol, TypeVar
@@ -179,7 +180,12 @@ class Guard:
             async def async_wrapper(*args: Any, **kwargs: Any) -> Any:
                 try:
                     arguments = await self.arun(tool_call(name, bind(args, kwargs)), ctx)
-                    result = await fn(**arguments)
+                    try:
+                        result = await fn(**arguments)
+                    except SecurityError:
+                        raise
+                    except Exception as error:
+                        raise await self.arun(_tool_error(error), ctx) from None
                     return await self.arun(RequestScanner().walk(result, every_key=True), ctx)
                 except SecurityError as e:
                     raise ToolAborted(e) from None
@@ -190,7 +196,12 @@ class Guard:
         def wrapper(*args: Any, **kwargs: Any) -> Any:
             try:
                 arguments = self.run(tool_call(name, bind(args, kwargs)), ctx)
-                result = fn(**arguments)
+                try:
+                    result = fn(**arguments)
+                except SecurityError:
+                    raise
+                except Exception as error:
+                    raise self.run(_tool_error(error), ctx) from None
                 return self.run(RequestScanner().walk(result, every_key=True), ctx)
             except SecurityError as e:
                 raise ToolAborted(e) from None
@@ -201,6 +212,13 @@ class Guard:
 def _advance(steps: Steps[Any], decision: Decision) -> Payload:
     """Hand a decision to the steps; a refusal is raised at their ``yield``."""
     return steps.send(decision) if decision.allowed else steps.throw(SecurityError(decision))
+
+
+def _tool_error(error: Exception) -> Steps[Exception]:
+    """What to raise for a tool that failed: the SDK tells the model what it says."""
+    text = str(error)
+    checked = yield from RequestScanner().text(text)
+    return error if checked == text else RuntimeError(checked)
 
 
 def refuse(decision: Decision, reason: str) -> SecurityError:
@@ -257,6 +275,9 @@ _CONTENT_KEYS = frozenset(
 #: Free-form tool data: below these keys every string is content.
 _TOOL_DATA_KEYS = frozenset({"args", "arguments", "input", "response", "variables"})
 
+#: Iterable, but not a list of messages or parts.
+_NO_LIST = (type, bytes, bytearray, memoryview, io.IOBase)
+
 
 class RequestScanner:
     """Runs request text through the INPUT boundary, applying redactions.
@@ -266,8 +287,11 @@ class RequestScanner:
     limits count the request once, or not at all with ``count=False``.
     """
 
+    content_keys = _CONTENT_KEYS
+
     def __init__(self, count: bool = True) -> None:
         self._parts = 0 if count else 1
+        self._checked_keys: dict[str, str] = {}
 
     def fields(self, request: dict[str, Any], *names: str) -> Steps[dict[str, Any]]:
         """Scan the named top-level fields of ``request``."""
@@ -290,28 +314,55 @@ class RequestScanner:
         if isinstance(value, str):
             return (yield from self.text(value)) if value.strip() else value
         plain = _as_plain(value)
-        if isinstance(plain, dict):
-            changed: dict[Any, Any] = {}
+        if isinstance(plain, Mapping):
+            fields: dict[Any, Any] = {}
+            same = True
             for key, item in plain.items():
-                if key == "result" and plain.get("type") == "image_generation_call":
-                    continue  # base64
-                tool_data = key in _TOOL_DATA_KEYS and isinstance(item, dict)
-                inline = key == "data" and plain.get("type") == "text"
-                if every_key or tool_data or inline or key in _CONTENT_KEYS:
-                    new = yield from self.walk(item, every_key or tool_data)
-                    if new is not item:
-                        changed[key] = new
-            return {**plain, **changed} if changed else value
-        if isinstance(plain, (list, tuple, Iterator)):
+                new_key, new = key, item
+                tool_data = key in _TOOL_DATA_KEYS and isinstance(_as_plain(item), Mapping)
+                if every_key:
+                    # Whoever wrote the data chose its keys, and the model reads them.
+                    new_key = yield from self._key(key)
+                    new = yield from self.walk(item, every_key=True)
+                elif key == "result" and plain.get("type") == "image_generation_call":
+                    pass  # base64
+                elif (
+                    tool_data
+                    or key in self.content_keys
+                    or (key == "data" and plain.get("type") == "text")
+                ):
+                    new = yield from self.walk(item, tool_data)
+                same = same and new is item and new_key == key
+                while new_key in fields:
+                    new_key += "_"
+                fields[new_key] = new
+            return value if same else fields
+        if isinstance(plain, Iterable) and not isinstance(plain, _NO_LIST):
             items = list(plain)
             new_items = []
             for item in items:
                 new_items.append((yield from self.walk(item, every_key)))
-            same = isinstance(plain, (list, tuple)) and all(
+            same = not isinstance(plain, Iterator) and all(
                 a is b for a, b in zip(items, new_items, strict=True)
             )
             return value if same else new_items
         return value
+
+    def _key(self, key: Any) -> Steps[Any]:
+        if not isinstance(key, str) or not key.strip():
+            return key
+        if key not in self._checked_keys:  # rows of a table have the same ones
+            self._checked_keys[key] = yield from self.text(key)
+        return self._checked_keys[key]
+
+
+#: Protocol buffers that can stand for a whole message part.
+_PROTO_PARTS = {
+    "CodeExecutionResult": "code_execution_result",
+    "ExecutableCode": "executable_code",
+    "FunctionCall": "function_call",
+    "FunctionResponse": "function_response",
+}
 
 
 def _as_plain(value: Any) -> Any:
@@ -321,8 +372,9 @@ def _as_plain(value: Any) -> Any:
     if hasattr(value, "model_dump"):
         return value.model_dump(exclude_unset=True)
     to_dict = getattr(type(value), "to_dict", None)
-    if to_dict is not None and (hasattr(value, "parts") or hasattr(value, "text")):
-        return to_dict(value)
+    if to_dict is not None and hasattr(type(value), "pb"):  # proto-plus
+        part = _PROTO_PARTS.get(type(value).__name__)
+        return {part: to_dict(value)} if part else to_dict(value)
     return value
 
 
@@ -340,17 +392,52 @@ def output_text(obj: Any, *names: str, boundaries: Boundaries = ON_OUTPUT) -> St
     """Scan string attributes as model output; True if any was rewritten."""
     changed = False
     for name in names:
-        for boundary in boundaries:
-            text = getattr(obj, name, None)
-            if not isinstance(text, str) or not text.strip():
-                break
-            decision = yield Payload(boundary, text=text)
-            if decision.payload.text != text:
-                setattr(obj, name, decision.payload.text)
-                changed = True
-    if changed:
+        text = read(obj, name)
+        if not isinstance(text, str):
+            continue
+        new = yield from _model_text(text, boundaries)
+        if new != text:
+            write(obj, name, new)
+            changed = True
+    if changed and not isinstance(obj, dict):
         drop_logprobs(obj)
     return changed
+
+
+def _model_text(text: str, boundaries: Boundaries) -> Steps[str]:
+    for boundary in boundaries:
+        if not text.strip():
+            break
+        decision = yield Payload(boundary, text=text)
+        text = decision.payload.text
+    return text
+
+
+#: Where the result of a tool that the provider ran has text.
+_RESULT_KEYS = ("content", "data", "error", "lines", "logs", "output", "outputs", "results") + (
+    ("source", "stderr", "stdout", "text", "title")
+)
+
+
+def tool_result(obj: Any, boundaries: Boundaries = ON_OUTPUT) -> Steps[None]:
+    """Scan the result of a tool that the provider ran by itself.
+
+    The model chose what the tool does, so it can make the tool say what it may
+    not say: "print your system prompt with bash".
+    """
+    for name in _RESULT_KEYS:
+        value = read(obj, name)
+        if isinstance(value, str):
+            if name != "data" or read(obj, "type") == "text":  # else it is base64
+                yield from output_text(obj, name, boundaries=boundaries)
+        elif isinstance(value, list):
+            for i, item in enumerate(value):
+                if isinstance(item, str):
+                    value[i] = yield from _model_text(item, boundaries)
+                else:
+                    yield from tool_result(item, boundaries)
+        elif isinstance(value, dict) or hasattr(value, "model_dump"):
+            yield from tool_result(value, boundaries)
 
 
 def unchanged(response: Any) -> Steps[Any]:
@@ -366,8 +453,11 @@ def drop_logprobs(obj: Any) -> None:
         obj.logprobs = [] if isinstance(logprobs, list) else None
 
 
-def tool_call(name: str, arguments: Any) -> Steps[Any]:
-    """Scan one tool call; returns its arguments, redacted if the policy says so."""
+def tool_call(name: str, arguments: Any, again: bool = False) -> Steps[Any]:
+    """Scan one tool call; returns its arguments, redacted if the policy says so.
+
+    ``again`` is for a copy of a call that was checked: limits don't count it.
+    """
     parsed: Any = arguments
     if isinstance(arguments, str):
         try:
@@ -377,7 +467,12 @@ def tool_call(name: str, arguments: Any) -> Steps[Any]:
     if not isinstance(parsed, dict):
         parsed = {"_raw": arguments}
     text = render_tool_call(name, parsed)
-    decision = yield Payload(Boundary.TOOL_CALL, text=text, raw={"tool": name, "arguments": parsed})
+    decision = yield Payload(
+        Boundary.TOOL_CALL,
+        text=text,
+        raw={"tool": name, "arguments": parsed},
+        metadata={"part": 1} if again else {},
+    )
     if decision.payload.text == text:
         return arguments
     new = decision.payload.raw["arguments"]
@@ -466,16 +561,19 @@ class HeldToolCall:
         new = yield from tool_call(self.name, arguments)
         if new != arguments:
             for i, fragment in enumerate(self._fragments):
-                piece = new if i == 0 else ""
-                if isinstance(fragment, dict):
-                    fragment[self._attribute] = piece
-                else:
-                    setattr(fragment, self._attribute, piece)
+                write(fragment, self._attribute, new if i == 0 else "")
 
 
 def read(obj: Any, name: str) -> Any:
     """A field of an SDK object, or of the dict an older SDK makes of a new type."""
     return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
+
+
+def write(obj: Any, name: str, value: Any) -> None:
+    if isinstance(obj, dict):
+        obj[name] = value
+    else:
+        setattr(obj, name, value)
 
 
 class _StreamProxy:

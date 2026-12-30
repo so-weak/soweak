@@ -14,6 +14,8 @@ from __future__ import annotations
 from typing import Any
 
 from soweak.adapters._guard import (
+    ON_OUTPUT,
+    Boundaries,
     ContextSource,
     Forwarding,
     Guard,
@@ -25,6 +27,7 @@ from soweak.adapters._guard import (
     output_text,
     require_version,
     tool_call,
+    tool_result,
     unchanged,
 )
 from soweak.adapters.errors import SecurityError
@@ -158,7 +161,14 @@ def _scan_message(response: Any) -> Steps[Any]:
             block.parsed_output = None
         if _is_tool_use(block):
             block.input = yield from tool_call(block.name, block.input)
+        yield from _scan_result(block)
     return response
+
+
+def _scan_result(block: Any, boundaries: Boundaries = ON_OUTPUT) -> Steps[None]:
+    """The result of a tool that ran at Anthropic: code execution, web search."""
+    if str(getattr(block, "type", "")).endswith("tool_result"):
+        yield from tool_result(block, boundaries)
 
 
 def _is_tool_use(block: Any) -> bool:
@@ -178,8 +188,14 @@ class _MessageStream:
 
     def feed(self, event: Any) -> Steps[list[Any]]:
         kind = getattr(event, "type", None)
-        if kind == "content_block_start" and _is_tool_use(event.content_block):
-            self._calls[event.index] = HeldToolCall("partial_json", event.content_block.name)
+        if kind == "content_block_start":
+            block = event.content_block
+            yield from _scan_result(block, self._gates.boundaries)
+            yield from output_text(block, "text", "thinking", boundaries=self._gates.boundaries)
+            if _is_tool_use(block):
+                self._calls[event.index] = HeldToolCall("partial_json", block.name)
+                if block.input:  # normally it follows in pieces
+                    block.input = yield from tool_call(block.name, block.input)
         elif kind == "content_block_delta":
             delta = event.delta
             if delta.type == "input_json_delta" and event.index in self._calls:

@@ -10,12 +10,14 @@ Install with ``pip install soweak[langchain]``.
 
 from __future__ import annotations
 
+import json
 from datetime import date, time, timedelta
 from numbers import Number
 from typing import Any
 from uuid import UUID
 
 from soweak.adapters._guard import (
+    _CONTENT_KEYS,
     ContextSource,
     Guard,
     RequestScanner,
@@ -50,6 +52,9 @@ except ImportError as e:  # pragma: no cover
 require_version("langchain-core", "0.3", extra="langchain")
 
 _PLACEHOLDER = "[REDACTED]"
+
+#: A reply can also have text in these: what the model thought, or said aloud.
+_REPLY_KEYS = _CONTENT_KEYS | {"audio", "reasoning", "reasoning_content", "thinking", "transcript"}
 
 
 def guard_runnable(
@@ -113,6 +118,8 @@ class _Text(RequestScanner):
         super().__init__()
         self.boundary = boundary
         self._redact_blocked = redact_blocked
+        if boundary is Boundary.OUTPUT:
+            self.content_keys = _REPLY_KEYS
 
     def text(self, text: str) -> Steps[str]:
         metadata = {"part": self._parts} if self._parts else {}
@@ -159,20 +166,92 @@ def _rewrite_message(message: BaseMessage, scanner: _Text) -> Steps[BaseMessage]
     content = yield from scanner.walk(message.content)
     if content is not message.content:
         update["content"] = content
-        # Log probabilities repeat the text token by token.
-        metadata = getattr(message, "response_metadata", None) or {}
-        update["response_metadata"] = {k: v for k, v in metadata.items() if k != "logprobs"}
-    calls = getattr(message, "tool_calls", None)
-    if calls and scanner.boundary is Boundary.OUTPUT:
-        checked = []
-        for call in calls:
-            checked.append({**call, "args": (yield from tool_call(call["name"], call["args"]))})
-        if checked != calls:
-            update["tool_calls"] = checked
-            # The provider's own copy of the calls.
-            extra = {k: v for k, v in message.additional_kwargs.items() if "call" not in k}
+    if scanner.boundary is Boundary.OUTPUT:
+        extra = yield from _rewrite_extra(message.additional_kwargs, scanner)
+        if extra is not message.additional_kwargs:
             update["additional_kwargs"] = extra
-    return message.model_copy(update=update) if update else message
+        update.update((yield from _rewrite_calls(message, content, extra)))
+    if not update:
+        return message
+    # Log probabilities repeat the text token by token.
+    metadata = getattr(message, "response_metadata", None) or {}
+    update["response_metadata"] = {k: v for k, v in metadata.items() if k != "logprobs"}
+    return message.model_copy(update=update)
+
+
+def _rewrite_extra(extra: dict[str, Any], scanner: _Text) -> Steps[dict[str, Any]]:
+    """What the provider sent besides the content, such as its reasoning."""
+    changed: dict[str, Any] = {}
+    for key, value in extra.items():
+        if "call" in key or key.endswith(("signature", "id")):
+            continue  # calls are checked as calls; the others are no text
+        new = yield from scanner.walk(value)
+        if new is not value:
+            # The recording still says what the transcript said.
+            changed[key] = {**new, "data": ""} if key == "audio" else new
+    return {**extra, **changed} if changed else extra
+
+
+def _rewrite_calls(message: BaseMessage, content: Any, extra: dict[str, Any]) -> Steps[Any]:
+    """The fields of ``message`` that have to change if its tool calls do."""
+    fields = ("tool_calls", "invalid_tool_calls")  # invalid: the arguments are no JSON
+    calls = [(f, call) for f in fields for call in getattr(message, f, None) or []]
+    checked = []
+    for field, call in calls:
+        arguments = yield from tool_call(call["name"] or "", call["args"] or {})
+        checked.append((field, {**call, "args": arguments} if arguments else call))
+    if checked == calls:
+        return {}
+    update: dict[str, Any] = {f: [call for of, call in checked if of == f] for f in fields}
+    # The provider's own copies of the calls.
+    update["additional_kwargs"] = {k: v for k, v in extra.items() if "call" not in k}
+    new = {call["id"]: call["args"] for _, call in checked if call.get("id")}
+    if isinstance(content, list):
+        update["content"] = [_with_arguments(block, new) for block in content]
+    chunks = getattr(message, "tool_call_chunks", None)
+    if chunks:  # adding the next chunk makes the calls from these again
+        update["tool_call_chunks"] = [
+            {
+                "type": "tool_call_chunk",
+                "name": call["name"],
+                "args": _as_json(call["args"]),
+                "id": call["id"],
+                "index": chunks[i].get("index", i) if len(chunks) == len(checked) else i,
+            }
+            for i, (_, call) in enumerate(checked)
+        ]
+    return update
+
+
+def _with_arguments(block: Any, arguments: dict[str, Any]) -> Any:
+    """A content block that repeats a tool call, with the checked arguments."""
+    if not isinstance(block, dict):
+        return block
+    call_id = block.get("call_id") or block.get("id")
+    if call_id not in arguments:
+        return block
+    new = arguments[call_id]
+    update = {k: new for k in ("args", "input") if k in block}
+    update.update({k: _as_json(new) for k in ("arguments", "partial_json") if k in block})
+    return {**block, **update}
+
+
+def _as_json(arguments: Any) -> str:
+    return arguments if isinstance(arguments, str) else json.dumps(arguments)
+
+
+def _prompt(messages: list[BaseMessage]) -> Steps[None]:
+    """Scan everything in ``messages`` that the model is going to read."""
+    scanner = _Text(Boundary.INPUT, redact_blocked=False)
+    for message in messages:
+        yield from scanner.walk(message.content)
+        calls = getattr(message, "tool_calls", None)
+        if calls:
+            yield from scanner.walk([call["args"] for call in calls], every_key=True)
+        else:
+            yield from scanner.walk(message.additional_kwargs)
+    if not scanner._parts:  # images only, say: budgets and limits still apply
+        yield from scanner.text("")
 
 
 #: Values that can't carry text for the model.
@@ -260,16 +339,35 @@ class SoweakCallbackHandler(BaseCallbackHandler):
             metadata = {"part": i} if i else {}
             self._check(Payload(Boundary.INPUT, text=prompt, metadata=metadata), ctx)
 
+    def on_chat_model_start(
+        self, serialized: dict[str, Any], messages: list[list[BaseMessage]], **kwargs: Any
+    ) -> None:
+        # Without this, LangChain passes on_llm_start a summary of the messages
+        # that leaves out documents, search results and the like.
+        for conversation in messages:
+            self._check_all(_prompt(conversation), self._guard.context())
+
     def on_llm_end(self, response: Any, **kwargs: Any) -> None:
         ctx = self._guard.context()
         for group in getattr(response, "generations", []):
             for generation in group:
-                text = getattr(generation, "text", None)
-                if text:
-                    self._check(Payload(Boundary.OUTPUT, text=text), ctx)
                 message = getattr(generation, "message", None)
-                for call in getattr(message, "tool_calls", None) or []:
-                    self._check_tool(call["name"], call["args"], ctx)
+                text = getattr(generation, "text", None)
+                if message is not None:
+                    scanner = _Text(Boundary.OUTPUT, redact_blocked=False)
+                    self._check_all(_rewrite_message(message, scanner), ctx)
+                elif text:
+                    self._check(Payload(Boundary.OUTPUT, text=text), ctx)
+
+    def _check_all(self, steps: Steps[Any], ctx: Context) -> None:
+        """Check every payload of ``steps``; a callback can't use what they return."""
+        try:
+            payload = next(steps)
+            while True:
+                self._check(payload, ctx)
+                payload = steps.send(Decision.allow(payload))
+        except StopIteration:
+            pass
 
     def on_tool_start(self, serialized: dict[str, Any], input_str: str, **kwargs: Any) -> None:
         name = kwargs.get("name") or (serialized or {}).get("name") or "tool"

@@ -11,6 +11,7 @@ Redactions are applied to what is sent and to what you get back.
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from soweak.adapters._guard import (
@@ -29,6 +30,7 @@ from soweak.adapters._guard import (
     read,
     require_version,
     tool_call,
+    tool_result,
 )
 from soweak.adapters.errors import SecurityError
 from soweak.core.content import iter_strings
@@ -142,7 +144,8 @@ class _Chat(Forwarding):
 
 
 class _Completions(Forwarding):
-    _forward = frozenset({"delete", "list", "messages", "update"})
+    # "list" is refused: its pages hold whole replies.
+    _forward = frozenset({"delete", "messages"})
 
     def __init__(self, completions: Any, guard: Guard) -> None:
         self._raw = completions
@@ -156,6 +159,9 @@ class _Completions(Forwarding):
 
     def retrieve(self, *args: Any, **kwargs: Any) -> Any:
         return self._call(self._raw.retrieve, kwargs, args)
+
+    def update(self, *args: Any, **kwargs: Any) -> Any:
+        return self._call(self._raw.update, kwargs, args)
 
     def _call(self, method: Any, kwargs: dict[str, Any], args: tuple[Any, ...] = ()) -> Any:
         if kwargs.get("stream") and "audio" in (kwargs.get("modalities") or ()):
@@ -190,12 +196,29 @@ def _scan_completion(response: Any) -> Steps[Any]:
         calls = [getattr(c, "function", None) for c in getattr(message, "tool_calls", None) or []]
         for function in [*calls, getattr(message, "function_call", None)]:
             if function is not None:
-                function.arguments = yield from tool_call(function.name, function.arguments)
+                yield from _scan_arguments(function)
         for call in getattr(message, "tool_calls", None) or []:
             custom = getattr(call, "custom", None)
             if custom is not None:
                 custom.input = yield from tool_call(custom.name, custom.input)
     return response
+
+
+def _scan_arguments(call: Any) -> Steps[None]:
+    before = call.arguments
+    call.arguments = yield from tool_call(call.name, before)
+    parsed = getattr(call, "parsed_arguments", None)
+    if call.arguments != before and parsed is not None:
+        call.parsed_arguments = _parsed_again(parsed, call.arguments)
+
+
+def _parsed_again(parsed: Any, arguments: str) -> Any:
+    """What ``parse()`` would have made of the redacted arguments; None if it can't."""
+    try:
+        data = json.loads(arguments)
+        return type(parsed).model_validate(data) if hasattr(parsed, "model_validate") else data
+    except ValueError:
+        return None
 
 
 class _ChatStream:
@@ -281,7 +304,7 @@ def _only(chunk: Any, choice: Any) -> Any:
 
 
 class _Responses(Forwarding):
-    _forward = frozenset({"cancel", "delete", "input_items"})
+    _forward = frozenset({"delete", "input_items"})
 
     def __init__(self, responses: Any, guard: Guard) -> None:
         self._raw = responses
@@ -295,6 +318,9 @@ class _Responses(Forwarding):
 
     def retrieve(self, *args: Any, **kwargs: Any) -> Any:
         return self._call(self._raw.retrieve, kwargs, args)
+
+    def cancel(self, *args: Any, **kwargs: Any) -> Any:
+        return self._call(self._raw.cancel, kwargs, args)
 
     def _call(self, method: Any, kwargs: dict[str, Any], args: tuple[Any, ...] = ()) -> Any:
         return self._guard.call(
@@ -329,7 +355,7 @@ _ITEM_FIELDS = frozenset({"call_id", "created_by", "id", "status", "type"})
 def _scan_item(item: Any, boundaries: Boundaries = ON_OUTPUT) -> Steps[Any]:
     kind = str(getattr(item, "type", ""))
     if kind in ("function_call", "mcp_call", "mcp_approval_request"):
-        item.arguments = yield from tool_call(item.name, item.arguments)
+        yield from _scan_arguments(item)
     elif kind == "custom_tool_call":
         item.input = yield from tool_call(item.name, item.input)
     elif kind.endswith("_call") and kind not in _PROVIDER_CALLS:
@@ -337,6 +363,9 @@ def _scan_item(item: Any, boundaries: Boundaries = ON_OUTPUT) -> Steps[Any]:
         # written: the whole item is checked as the arguments of a tool.
         yield from _scan_untyped_call(item, kind)
     yield from output_text(item, "code", boundaries=boundaries)
+    if kind not in ("message", "reasoning"):
+        yield from tool_result(item, boundaries)
+        return item
     for part in [*(getattr(item, "content", None) or []), *(getattr(item, "summary", None) or [])]:
         redacted = yield from output_text(part, "text", "refusal", boundaries=boundaries)
         if redacted and getattr(part, "parsed", None) is not None:
@@ -368,8 +397,7 @@ def _rebuild(old: Any, new: Any) -> Any:
 
 def _is_call_fragment(kind: str) -> bool:
     """``response.function_call_arguments.delta``, ``response.shell_call_command.done``, ..."""
-    provider_side = ("code_interpreter_call", "_call_output")
-    return "_call_" in kind and not any(name in kind for name in provider_side)
+    return "_call_" in kind and "code_interpreter_call" not in kind
 
 
 class _ResponseStream:

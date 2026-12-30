@@ -14,6 +14,7 @@ from soweak.adapters._guard import (
     Forwarding,
     Guard,
     RequestScanner,
+    read,
     require_version,
     unchanged,
 )
@@ -103,7 +104,12 @@ def _call(guard: Guard, method: Any, kwargs: dict[str, Any], stream: bool) -> An
 
 def _with_checked_tools(config: Any, guard: Guard, ctx: Context) -> Any:
     is_dict = isinstance(config, dict)
-    tools = config.get("tools") if is_dict else getattr(config, "tools", None)
+    if read(config, "should_return_http_response"):
+        raise ValueError(
+            "soweak can't check a raw HTTP response; "
+            "leave out should_return_http_response, or use client.unguarded"
+        )
+    tools = read(config, "tools")
     if any(hasattr(t, "call_tool") for t in tools or []):
         raise ValueError(
             "the SDK calls the tools of an MCP session by itself, before soweak can check them; "

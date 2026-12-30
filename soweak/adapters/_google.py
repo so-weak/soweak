@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 from soweak.adapters._guard import (
@@ -37,13 +38,15 @@ def _function_call(part: Any) -> Any:
     return call if call and getattr(call, "name", None) else None
 
 
-def _scan_everything_else(candidate: Any, boundaries: Boundaries) -> Steps[None]:
+def _scan_everything_else(
+    candidate: Any, boundaries: Boundaries, again: bool = False
+) -> Steps[None]:
     """Everything in a candidate that repeats or accompanies its text."""
     for part in _parts(candidate):
         call = _function_call(part)
         if call:
             arguments = {key: call.args[key] for key in call.args or {}}
-            new = yield from tool_call(call.name, arguments)
+            new = yield from tool_call(call.name, arguments, again)
             if new is not arguments:
                 call.args = new
         code = getattr(part, "executable_code", None)
@@ -61,15 +64,33 @@ def _drop_logprobs(candidate: Any) -> None:
         candidate.logprobs_result = None
 
 
+def _scan_history(response: Any, boundaries: Boundaries, seen: list[Any]) -> Steps[None]:
+    """The turns between the request and this reply, when the SDK ran tools itself."""
+    for content in getattr(response, "automatic_function_calling_history", None) or []:
+        # What the tools returned was checked before the model got it.
+        if getattr(content, "role", None) == "user" or any(content is c for c in seen):
+            continue
+        seen.append(content)
+        for part in getattr(content, "parts", None) or []:
+            yield from output_text(part, "text", boundaries=boundaries)
+        yield from _scan_everything_else(SimpleNamespace(content=content), boundaries, again=True)
+
+
+def _drop(response: Any, *names: str) -> None:
+    for name in names:
+        if getattr(response, name, None) is not None:
+            setattr(response, name, None)
+
+
 def scan_response(response: Any) -> Steps[Any]:
+    yield from _scan_history(response, ON_OUTPUT, [])
     if getattr(response, "candidates", None) is None:
         yield from output_text(response, "text")
     for candidate in _candidates(response):
         for part in _parts(candidate):
             if (yield from output_text(part, "text")):
                 _drop_logprobs(candidate)
-                if getattr(response, "parsed", None) is not None:
-                    response.parsed = None  # built from the text before redaction
+                _drop(response, "parsed")  # built from the text before redaction
         yield from _scan_everything_else(candidate, ON_OUTPUT)
     return response
 
@@ -86,8 +107,12 @@ class ResponseStream:
         self._gates = gates
         self._last: dict[Any, Any] = {}  # channel -> chunk to copy for late text
         self._pending: Any = None
+        self._history: list[Any] = []  # turns that were checked
 
     def feed(self, chunk: Any) -> Steps[list[Any]]:
+        if self._gates.active:
+            _drop(chunk, "parsed")  # it holds the text that is held back here
+        yield from _scan_history(chunk, self._gates.boundaries, self._history)
         for candidate in _candidates(chunk):
             if self._gates.active:
                 _drop_logprobs(candidate)
@@ -125,6 +150,7 @@ def _channel(index: int, part: Any) -> tuple[int, bool]:
 def _only(chunk: Any, candidate_index: int, part_index: int) -> Any:
     """A copy of ``chunk`` with nothing but this part, not marked as finished."""
     copied = clone(chunk)
+    _drop(copied, "automatic_function_calling_history")
     for i, candidate in enumerate(_candidates(copied)):
         parts = _parts(candidate)
         for j in reversed(range(len(parts))):
