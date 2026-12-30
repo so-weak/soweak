@@ -46,6 +46,7 @@ from __future__ import annotations
 import html
 import re
 import unicodedata
+import urllib.parse
 from bisect import bisect_right
 from collections import Counter
 from collections.abc import Iterable, Iterator
@@ -67,6 +68,8 @@ LINK_REMOVED = "[link removed]"
 # Only these end a target. Other Unicode spaces can be part of a URL, and
 # reading the longer target is the strict choice.
 _WS = r"[ \t\r\n\f\v]"
+#: What ends a target. A vertical tab doesn't for every engine: "https://ok.com\v@evil.com".
+_END_WS = r"[ \t\r\n\f]"
 _ENTITY = (
     r"&(?:#0*\d{1,7}(?!\d);?|#[xX]0*[0-9a-fA-F]{1,6}(?![0-9a-fA-F]);?|[A-Za-z][A-Za-z0-9]{1,31};?)"
 )
@@ -122,13 +125,21 @@ def _character(ref: str) -> str:
 
 
 def _allowed(
-    text: str, start: int, end: int, allowlist: URLAllowlist, markdown: bool = True
+    text: str,
+    start: int,
+    end: int,
+    allowlist: URLAllowlist,
+    markdown: bool = True,
+    cut: bool = False,
 ) -> bool:
-    """True if ``text[start:end]`` is relative or allowed, however it is read."""
+    """True if ``text[start:end]`` is relative or allowed, however it is read.
+
+    With ``cut`` there is more of it.
+    """
     if _RELATIVE.match(text, start, end):
         return True
     head = text[start : min(end, start + _HEAD)]
-    cut = end - start > _HEAD
+    cut = cut or end - start > _HEAD
     if cut:
         head = _PARTIAL.sub("", head)
     readings = {_ENTITIES.sub(_decode, head)}
@@ -229,14 +240,26 @@ class _Inline:
     end: int
 
 
-_TOKEN = re.compile(rf"\\[\s\S]|\]\({_WS}*|[\[\]()]|{_WS}+")
+_TOKEN = re.compile(rf"\\[\s\S]|\]\({_WS}*|[\[\]()]|{_END_WS}+")
 _ANGLE = re.compile(r"<((?:[^<>\r\n\\]|\\.)*)>")
 _TITLE = r"""(?:"(?:[^"\\]|\\[\s\S])*"|'(?:[^'\\]|\\[\s\S])*'|\((?:[^()\\]|\\[\s\S])*\))"""
+_PLAIN_START = re.compile(r"\]\([ \t]*<?")
 _LINK_END = re.compile(rf"(?:{_WS}+{_TITLE})?{_WS}*\)")
 _DEFINITION_GAP = re.compile(r"[ \t\f\v]*(?:\r\n?|\n)?[ \t\f\v>]*")
 _DEFINITION_END = re.compile(rf"(?:{_WS}+{_TITLE})?[ \t]*(?=[\r\n]|\Z)")
 _LINE_PREFIX = re.compile(r"(?:\A|[\r\n])[ \t>*+\-\d.)]*\Z")
-_SPACE = re.compile(_WS)
+_SPACE = re.compile(_END_WS)
+#: Comments and the like: Python-Markdown takes them out before it looks for links.
+_COMMENT = re.compile(r"<[!?]")
+#: It also reads code and other links in a target, and keeps only their text.
+_NESTED = re.compile(
+    r"""\]\[[^\[\]]*\]|\]\((?:[^()'"]|"[^"()]*"|'[^'()]*'|\([^()'"]*\))*\)"""
+    r"""|\s*`\s*|[\[\t\r\n]|\](?!\()"""
+)
+_CODE = re.compile(r"(?<!`)(`+)(?!`)(.+?)(?<!`)\1(?!`)", re.DOTALL)
+_BRACKETS = re.compile(r"\[(?:[^\[\]]|\[[^\[\]]*\])*\]")
+_NESTED_END = re.compile(r"(?<!\\)[ )]")
+_UNCLOSED = re.compile(r"[`\[]")
 _CLOSING_PAREN = re.compile(r"\)")
 #: Some renderers allow spaces, and "https://ok.com @evil.com" goes to evil.com.
 _SPACED_USERINFO = re.compile(r"\s*(?:[A-Za-z][A-Za-z0-9+.\-]*:)?[/\\]{2}[^/\\?#]*@")
@@ -245,11 +268,17 @@ _AUTOLINK = re.compile(r"<([A-Za-z][A-Za-z0-9+.\-]{1,31}):([^<>]*)>")
 
 _ATTRIBUTE = re.compile(
     r"""(?<=[\s"'/{:])(src|href|srcset|imagesrcset|poster|background|data|action"""
-    r"""|formaction|ping|cite|longdesc|lowsrc|dynsrc|content|manifest|style|srcdoc)\s*=\s*"""
-    r"""("[^"]*"|'[^']*'|["'][^>]*|[^ \t\r\n\f\v>]+)""",
+    r"""|formaction|ping|cite|longdesc|lowsrc|dynsrc|attributionsrc|content|manifest|style"""
+    # Without quotes a value stops behind a "<", where the next tag may start.
+    r"""|srcdoc)\s*=\s*("[^"]*"|'[^']*'|["'][^>]*|[^ \t\r\n\f<>]*<|[^ \t\r\n\f<>]+)""",
     re.IGNORECASE,
 )
-_REFRESH = re.compile(r"url\s*=\s*['\"]?", re.IGNORECASE)
+#: "0; url=x". Browsers also take "0;x" and "0 x".
+_REFRESH = re.compile(r"\s*[\d.]+\s*[;,]?\s*(?:url\s*=\s*)?['\"]?", re.IGNORECASE)
+_REFRESH_URL = re.compile(r"url\s*=\s*['\"]?", re.IGNORECASE)
+#: These can change the href of the element around them.
+_ANIMATION = re.compile(r"<(?:set|animate\w*)(?=[\s/])", re.IGNORECASE)
+_HREF = re.compile("href|&", re.IGNORECASE)
 #: "url(" can be written with escapes too: "\75 rl(", "u\rl(".
 _CSS_WS = r"(?:\r\n|[ \t\r\n\f])?"
 _CSS_URL = re.compile(
@@ -261,7 +290,17 @@ _CSS_URL = re.compile(
 #: In CSS a string can be a URL: "@import '...'", "image-set('...')".
 _CSS_STRING = re.compile(r"""("[^"]*(?:"|\Z)|'[^']*(?:'|\Z))""")
 _CSS_ESCAPE = re.compile(rf"\\(?:([0-9a-fA-F]{{1,6}}){_CSS_WS}|\r\n|[\s\S]|\Z)")
-_STYLE_BLOCK = re.compile(r"<style(?![\w\-])[\s\S]*?(?:</style|\Z)", re.IGNORECASE)
+_STYLE_BLOCK = re.compile(
+    r"<style(?![\w\-])([\s\S]*?)(?:</style(?=[ \t\r\n\f/>]|\Z)|\Z)", re.IGNORECASE
+)
+#: Not in CSS, but gone once Markdown has been read. "<https:...>" leaves its URL.
+_MARKDOWN = re.compile(
+    r"\]\[[^\[\]]*\]|<(?![A-Za-z][A-Za-z0-9+.\-]*:)[^<>]*>"
+    r"|(?<!\s)\s+`\s*|`\s*|[*~\[\]<>!]|(?<![^\W_])_|_(?![^\W_])"
+)
+#: In these a <style> can hold comments, tags and character references.
+_FOREIGN = re.compile(r"<(?:svg|math)", re.IGNORECASE)
+_MARKUP = re.compile(r"<(?=[A-Za-z!/?])|" + _ENTITY)
 #: Where attributes can be: in a tag, or in "{...}" after an image.
 _ATTRIBUTES = re.compile(r"<[A-Za-z]|\{")
 _TAG_START = re.compile(r"<([A-Za-z][^\s/<>\"'=]*)")
@@ -276,6 +315,12 @@ _TAG_SYNTAX = re.compile("[<>\"']")
 #: Attributes that wait for a click; every other one loads by itself.
 _CLICK_ATTRIBUTES = frozenset({"action", "formaction", "ping", "cite", "longdesc"})
 _LINKS = ("a", "area")
+#: Attributes whose character references are resolved before they are split.
+_DECODED = frozenset({"content", "imagesrcset", "ping", "srcset"})
+#: Attributes whose value is more than one URL.
+_LONGER = _DECODED | {"style"}
+#: The white space of HTML. Any other kind is part of the URL around it.
+_HTML_WS = re.compile(r"[ \t\r\n\f]+")
 #: Tags that fetch their ``href``.
 _HREF_LOADS = frozenset({"base", "feimage", "image", "link", "script", "use"})
 
@@ -285,10 +330,10 @@ _BARE = re.compile(
     r"|(?<![^\W_])www\.(?=\w)",
     re.IGNORECASE,
 )
-_BARE_AUTHORITY = re.compile(rf"[^ \t\r\n\f\v/?#\\]{{0,{_HEAD}}}")
+_BARE_AUTHORITY = re.compile(rf"[^ \t\r\n\f/?#\\]{{0,{_HEAD}}}")
 _BARE_HOST = re.compile(r"([\w\-]+(?:\.[\w\-]+)*|\[[0-9a-fA-F:.]+\])(:\d+)?")
-_BARE_STOP = re.compile(r"[ \t\r\n\f\v<>\"`|]")
-_BARE_DELIMITER = re.compile(r"[ \t\r\n\f\v<>\"`|()\[\]]")
+_BARE_STOP = re.compile(r"[ \t\r\n\f<>\"`|]")
+_BARE_DELIMITER = re.compile(r"[ \t\r\n\f<>\"`|()\[\]]")
 _MORE_HOST = re.compile(r"[.\u3002][\w\-]{2,}(?![\w\-(])")
 _NOT_IN_HOST = re.compile(r"[:<>|^\[\]]")
 #: Linkifiers skip a URL that starts in the middle of a word.
@@ -316,6 +361,7 @@ class _Scanner:
         # them ("?next=https://...") is part of it.
         self._good: list[tuple[int, int]] = []
         self._in_tag: set[int] = set()  # where such targets in tags start
+        self._values: list[tuple[int, int]] = []  # allowed values with more than one URL
 
         self._opens: dict[int, int] = {}  # "]" -> its "["
         self._maybe_image: set[int] = set()  # "]" that could close an image
@@ -395,6 +441,8 @@ class _Scanner:
 
     def _target_at(self, start: int, end: int) -> tuple[int, int, int]:
         """(start, end, end including brackets) of the target at ``start``."""
+        if self._has_comment(start, end):
+            return start, end, end
         if self.text[start : start + 1] == "<":
             if angle := _ANGLE.match(self.text, start):
                 return angle.start(1), angle.end(1), angle.end()
@@ -407,6 +455,36 @@ class _Scanner:
             return start, end, after
         return start, end, end
 
+    def _has_comment(self, start: int, end: int) -> bool:
+        return _COMMENT.search(self.text, start, min(end, start + _HEAD)) is not None
+
+    def _target_allowed(self, start: int, end: int) -> bool:
+        if self._has_comment(start, end):
+            return False
+        return _allowed(self.text, start, end, self.allowlist)
+
+    def _nested_allowed(self, start: int, end: int) -> bool:
+        """Judge a target by what is left when the Markdown in it is read first."""
+        text = self.text
+        window = _HEAD // 2
+        if not any(char in text[start : min(end, start + window)] for char in "`[]"):
+            return True
+        cut = len(text) > start + window
+        head = text[start : start + window]
+        for pattern in (_CODE, _BRACKETS):  # what is inside doesn't end the target
+            head = pattern.sub(lambda m: _NESTED_END.sub(r"\\\g<0>", m.group()), head)
+        masked = head
+        for pattern in (_CODE, _BRACKETS):
+            masked = pattern.sub(lambda m: "x" * len(m.group()), masked)
+        first = _NESTED_END.search(masked)
+        unclosed = _UNCLOSED.search(masked, 0, first.start() if first else len(masked))
+        if unclosed:  # it may end after what is looked at here
+            head, cut = head[: unclosed.start()], True
+        flat = _NESTED.sub("", head)
+        target = _NESTED_END.split(flat, maxsplit=1)[0]
+        cut = cut and target == flat
+        return "](" not in target and _allowed(target, 0, len(target), self.allowlist, cut=cut)
+
     def _inline_links(self) -> set[int]:
         """Check ``](target)``. Returns the "]" of every well-formed link."""
         text = self.text
@@ -418,7 +496,7 @@ class _Scanner:
             opened = self._opens.get(inline.close)
             if closing and opened is not None:
                 links.add(inline.close)
-            ok = _allowed(text, start, end, self.allowlist)
+            ok = self._target_allowed(start, end) and self._nested_allowed(start, end)
             if ok and not closing:
                 limit = paren.after(end)
                 spaced = text[start : min(limit, start + _HEAD)]
@@ -427,7 +505,9 @@ class _Scanner:
                 if "@" in spaced or "&" in spaced:
                     spaced = _ENTITIES_AND_ESCAPES.sub(_decode, spaced)
                     ok = not _SPACED_USERINFO.match(spaced)
-            if self._note(start, end, ok, inline.close in links):
+            # Behind a line break or "<<" it may be no target but text, with URLs in it.
+            plain = _PLAIN_START.fullmatch(text, inline.close, start) is not None
+            if self._note(start, end, ok, plain and inline.close in links):
                 continue
             image = opened is not None and text[opened - 1 : opened] == "!"
             if not closing or opened is None:
@@ -460,7 +540,7 @@ class _Scanner:
                 defined.add(_label(text[opened + 1 : close]))
             elif _is_opaque(text, start, end):
                 continue
-            if self._note(start, end, _allowed(text, start, end, self.allowlist)):
+            if self._note(start, end, self._target_allowed(start, end)):
                 continue
             definitions.add(close)
             bad.add(_label(text[opened + 1 : close]))
@@ -522,26 +602,30 @@ class _Scanner:
 
     def _html(self) -> None:
         text = self.text
+        bad: list[int] = []
         for match in _overlapping(_CSS_URL, text, 1):
             start, end = match.span(1)
             if not self._note(start, end, _css_allowed(match.group(1), self.allowlist)):
                 self._add(start, end, "html", True, [(start, end, "#")])
+                bad.append(start)
 
+        foreign = _FOREIGN.search(text) is not None
         for block in _STYLE_BLOCK.finditer(text):
+            first_bad = bisect_right(bad, block.start())
+            clean = first_bad == len(bad) or bad[first_bad] >= block.end()
             for match in _overlapping(_CSS_STRING, block.group(), 1):
                 start, end = (block.start() + pos for pos in match.span(1))
                 start, end = start + 1, end - (text[end - 1] == text[start] and end - start > 1)
                 if not self._note(start, end, _css_allowed(match.group(1), self.allowlist)):
                     self._add(start, end, "html", True, [(start, end, "#")])
-            if "&" not in block.group():
-                continue
-            # Inside an <svg> the character references count. Without them, what
-            # is left is what was checked above.
-            css = _ENTITIES.sub(_decode, block.group())
-            if not all(_css_allowed(value, self.allowlist) for value in _css_values(css)):
-                at = block.start()
-                edits = [(at + m.start(), at + m.end(), "") for m in _ENTITIES.finditer(block[0])]
-                self._add(at, block.end(), "html", True, edits)
+                    clean = False
+            if clean and not self._css_text_allowed(block.group(1)):
+                self._add(*block.span(), "html", True, [(*block.span(1), ">")])
+            elif foreign:
+                # Without markup, what is left is what was checked above.
+                markup = _MARKUP.finditer(text, *block.span(1))
+                if edits := [(m.start(), m.end(), "") for m in markup]:
+                    self._add(*block.span(), "html", True, edits)
 
         first = _ATTRIBUTES.search(text)
         if first is None:
@@ -555,18 +639,22 @@ class _Scanner:
                 end -= end > start and text[end - 1] == quote
             name = match.group(1).lower()
             urls = self._attribute_urls(name, text[start:end])
-            if not urls and name != "srcdoc":
+            if not urls and name not in ("content", "srcdoc", "style"):
                 continue
-            # "srcdoc" holds a whole document: it isn't searched, it always goes.
             if name == "style":
-                ok = all(_css_allowed(u, self.allowlist) for u in urls)
+                cut = not quote and text[end - 1] == "<"  # there may be more of it
+                ok = not cut and all(_css_allowed(u, self.allowlist) for u in urls)
             else:
+                # "srcdoc" holds a whole document: it isn't searched, it always goes.
                 ok = name != "srcdoc" and all(
-                    _allowed(u, 0, len(u), self.allowlist, False) for u in urls
+                    _allowed(u, 0, len(u), self.allowlist, name in _DECODED) for u in urls
                 )
             i = bisect_right(tags, match.start(), key=lambda t: t.start) - 1
             tag = tags[i] if i >= 0 and match.start() < tags[i].end else None
             in_tag = tag is not None and tag.valid and text[tag.start - 1 : tag.start] != "\\"
+            if in_tag and ok and (name in _LONGER or not quote):
+                self._values.append((start, end))  # shown as text, it can hold other URLs
+                continue
             if self._note(start, end, ok, in_tag):
                 if in_tag:
                     self._in_tag.add(start)
@@ -576,17 +664,41 @@ class _Scanner:
             )
             edit = (tag.start, tag.end, "") if tag else (start, end, "" if quote else '""')
             self._add(start, end, "html", not click, [edit], tag)
+        if _HREF.search(text):
+            ends = {t.start: t.end for t in tags}
+            for match in _ANIMATION.finditer(text):
+                start = match.start()
+                end = ends.get(start)
+                if end is None:  # unfinished: it can still become one
+                    self._add(start, match.end(), "html", True, [(start, start + 1, "")])
+                elif "href" in _ENTITIES.sub(_decode, text[start:end]).lower():
+                    self._add(start, end, "html", True, [(start, end, "")])
         # After an unfinished "<link", the next link's href can end up in that tag.
         self._loads_after = broken
+
+    def _css_text_allowed(self, css: str) -> bool:
+        """Judge the CSS as what is left of it when it is read as Markdown first.
+
+        That happens to a ``<style>`` in a paragraph. Most engines leave tags in
+        the CSS, which break it, but rehype-raw leaves the bare text.
+        """
+        if "](" in css:
+            return False
+        flat = _ENTITIES.sub(_decode, _MARKDOWN.sub("", css))
+        return all(_css_allowed(value, self.allowlist) for value in _css_values(flat))
 
     @staticmethod
     def _attribute_urls(name: str, value: str) -> list[str]:
         if name in ("srcset", "imagesrcset"):
-            return re.split(r"[\s,]+", _ENTITIES.sub(_decode, value))
+            value = _ENTITIES.sub(_decode, value)
+            # "a.png,b.png" is one URL for a browser, but not for everyone.
+            return re.split(r"[\s,]+", value) + [u.strip(",") for u in _HTML_WS.split(value)]
         if name == "ping":
-            return _ENTITIES.sub(_decode, value).split()
+            return _HTML_WS.split(_ENTITIES.sub(_decode, value))
         if name == "content":  # <meta http-equiv="refresh" content="0; url=...">
-            return _REFRESH.split(_ENTITIES.sub(_decode, value))[1:]
+            value = _ENTITIES.sub(_decode, value)
+            refresh = _REFRESH.match(value)
+            return ([value[refresh.end() :]] if refresh else []) + _REFRESH_URL.split(value)[1:]
         if name == "style":
             css = _ENTITIES.sub(_decode, value)
             # As it is written, url(...) is looked for in the whole text.
@@ -605,6 +717,7 @@ class _Scanner:
         """
         view, offsets = _resolved(self.text)
         good, bad = _Cover(self._good), _Cover(self._bad)
+        values = _Cover(self._values)
         outside = _Next(_OUTSIDE_URL, view)
         for match in _BARE.finditer(view):
             at = match.start()
@@ -616,6 +729,7 @@ class _Scanner:
                 continue
             if not in_tag and good.covers(start) and _INSIDE_URL.match(before):
                 continue
+            in_tag = in_tag or values.covers(start)
             # The target of a link is looked at again: the "](" in front of it
             # may belong to something else, and then this is a URL in the text.
             host_at = at if www else match.end()
@@ -653,7 +767,7 @@ class _Scanner:
             view, at + len(authority) - len(rest) + tag
         ):
             rest = rest[:tag]
-        rest = unicodedata.normalize("NFKC", rest)
+        rest = unicodedata.normalize("NFKC", urllib.parse.unquote(rest))
         if "@" in rest or _MORE_HOST.search(_NOT_IN_HOST.split(rest)[0]):
             return None
         schemes = (scheme,) if scheme else ("https", "http")

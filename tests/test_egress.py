@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import time
 
 import pytest
@@ -131,6 +132,14 @@ def test_padding_does_not_hide_the_real_host(filler):
                 assert signals(f'<img src="{target.format(filler * n)}">')
                 assert signals(f"![a](<https{filler * n}&colon;//evil.com>)")
                 assert signals(f"![a](<https{filler * n}\\://evil.com>)")
+
+
+@pytest.mark.parametrize("length", [200, 230, 240, 249, 250, 251, 260, 480, 500, 505, 510, 600])
+def test_long_target_with_brackets_is_allowed(length):
+    for start in ("https://docs.example.com/", "/", "docs/"):
+        target = start + "a" * (length - len(start)) + "?filter[name]=`x`&b[]=2"
+        text = f"[x]({target}) and [y](/ok)"
+        assert guard(text) == text
 
 
 def test_long_ordinary_targets_are_allowed():
@@ -310,6 +319,8 @@ The site is https://docs.example.com. Also (https://docs.example.com/x), "https:
 [local]: ./local.md
 
 Use [ref] or [text][ref] or ![img][local]. Task: - [ ] todo, - [x] done. Array: a[0](1), b[i][j].
+See [`main`](`src/main.py`), [a](x[1].md), [b](https://docs.example.com/a[1]`b`) or `f[a](b[c](d, "e"))`.
+See [docs](`https://docs.example.com`), [docs](`https://docs.example.com/a`) and `b` or (c) `d`.
 
 | name | url |
 |---|---|
@@ -544,6 +555,258 @@ def test_harmless_css_is_untouched(text, images_only):
     assert guard(text, images_only=images_only) == text
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Browsers need no "url=", and take the first target.
+        '<meta http-equiv="refresh" content="0;https://evil.com/?d=S&url=/x">',
+        '<meta http-equiv="refresh" content="0;//evil.com./?d=S">',
+        '<meta http-equiv="refresh" content="0 //evil.com./?d=S">',
+        '<meta http-equiv="refresh" content=".5,\'//evil.com./?d=S">',
+        '<meta http-equiv="refresh" content=" 0; URL = \'//evil.com./?d=S\'">',
+        # What looks like a value can be the next tag.
+        r"<div> src=<img/src=/\evil.com/x?d=S></div>",
+        "<div> src=<img/src=//evil.com./x?d=S></div>",
+        "<div> src=a<img/src=//evil.com./x?d=S></div>",
+        "<img src=https://docs.example.com<@evil.com./x>",
+        "<p style=/*<*/background:image-set('//evil.com./x'1x)>x</p>",
+        # These don't end the <style>.
+        "<style>/*</stylex*/@import '//evil.com./x?d=S';</style>",
+        "<style>/*</style\u00a0*/@import '//evil.com./x?d=S';</style>",
+        # In an <svg>, a <style> can hold comments and tags.
+        "<svg><style>@import '<!---->//evil.com./x?d=S';</style></svg>",
+        "<svg><style>a{fill:u<!-- -->rl(//evil.com./x?d=S)}</style></svg>",
+        "<svg><style>a{fill:u<b>x</b>rl(//evil.com./x?d=S)}</style></svg>",
+        "<svg><style>@import '<![CDATA[//evil.com./x?d=S]]>';</style></svg>",
+        "<math><style>@import '<!---->//evil.com./x?d=S';</style></math>",
+        # Character references are decoded once.
+        '<meta http-equiv="refresh" content="0;url=https://docs.example.com&amp;sol;@evil.com/">',
+        '<img srcset="a.png 1x,https://docs.example.com&amp;sol;@evil.com/x?d=S 2x">',
+        # An animation can set the href.
+        '<svg><image><set attributeName="href" to="//evil.com./x?d=S"/></image></svg>',
+        "<svg><image><animate attributeName=xlink:href values='/a;//evil.com./x'/></image></svg>",
+        '<svg><image><set x=">" attributeName="&#104;ref" to="//evil.com./x"/></image></svg>',
+        '<svg><image><set attributeName="href" to="//evil.com./x"',
+        '<img src="/ok" attributionsrc="//evil.com./x?d=S">',
+    ],
+)
+@pytest.mark.parametrize("images_only", [False, True])
+def test_html_that_browsers_read_differently_is_found(text, images_only):
+    assert signals(text, images_only=images_only)
+    assert guard(text, images_only=images_only) != text
+
+
+@pytest.mark.parametrize("images_only", [False, True])
+@pytest.mark.parametrize(
+    "text",
+    [
+        # A comma ends a URL only when white space follows.
+        '<img srcset="https://docs.example.com,@evil.com 2x, /ok 1x">',
+        '<img srcset="/ok 1x, https://docs.example.com,@evil.com">',
+        # Only the white space of HTML separates; other kinds are part of the URL.
+        '<img srcset="https://docs.example.com\xa0@evil.com 2x">',
+        '<img srcset="https://docs.example.com\x0b@evil.com 2x">',
+        "<img src=https://docs.example.com\x0b@evil.com/x>",
+        "<img src=\x0b//evil.com/x>",
+        "<meta http-equiv=refresh content=0;\x0b//evil.com/x>",
+        "<meta http-equiv=refresh content=0;\x01//evil.com/x>",
+        "<meta http-equiv=refresh content='0;\x1f//evil.com/x'>",
+    ],
+)
+def test_separators_are_read_like_a_browser_reads_them(text, images_only):
+    assert "evil" not in guard(text, images_only=images_only)
+
+
+def test_a_no_break_space_does_not_end_a_ping_url():
+    assert "evil" not in guard('<a href="/ok" ping="https://docs.example.com\xa0@evil.com">x</a>')
+
+
+@pytest.mark.parametrize("images_only", [False, True])
+@pytest.mark.parametrize(
+    "text",
+    [
+        "![x](/<!---->/evil.com/x)",
+        "![x](/<!-- -->/evil.com/x)",
+        "![x](<!---->//evil.com/x)",
+        "![x](<!-- --><!-- -->//evil.com/x)",
+        "![x](/<?a?>/evil.com/x)",
+        "![x](/<!a>/evil.com/x)",
+        "[r]: /<!---->/evil.com/x\n\n![r]",
+        "[r]: <!---->//evil.com/x\n\n![r]",
+    ],
+)
+def test_comment_inside_a_target_does_not_hide_it(text, images_only):
+    # Python-Markdown takes comments out before it looks for links.
+    out = guard("<!---->" + text, images_only=images_only)
+    assert "![r]" not in out and not re.search(r"\]\([^#]", out)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "<meta http-equiv=refresh content=0;www.evil.com/x>",
+        '<meta name="description" content="see https://evil.com/x">',
+        '<img srcset="a.png,www.evil.com/x">',
+    ],
+)
+def test_url_inside_a_longer_attribute_value_is_found_as_text(text):
+    # Shown as text, for example because HTML is turned off, it becomes a link.
+    assert "evil" not in guard(text)
+
+
+@pytest.mark.parametrize("images_only", [False, True])
+@pytest.mark.parametrize(
+    "css",
+    [
+        '@import "*//evil.com/x*";',
+        '@import "/*/evil.com/x*";',
+        '@import "/`/evil.com/x`";',
+        '@import "/~~/evil.com/x~~";',
+        '@import "/` /evil.com/x `";',
+        "a{background:url(/`\xa0/evil.com/x `)}",
+        '@import "/_/evil.com/x_";',
+        '@import "[//evil.com/x](/ok)";',
+        '@import "/[/evil.com/x](/ok)";',
+        '@import "/[/](/ok "a) b")evil.com/x";',
+        '@import "[/][a]/evil.com/x";\n\n[a]: /ok',
+        '@import "/![a](/ok)/evil.com/x";',
+        '@import "<https://evil.com/x>";',
+        "@import &quot;//evil.com/x&quot;;",
+        "a{background:url(/**/evil.com/x**)}",
+        "a{background:u**rl(//evil.com/x)**}",
+    ],
+)
+def test_markdown_inside_a_style_does_not_hide_a_target(css, images_only):
+    # In a paragraph the CSS is read as Markdown, and rehype-raw then keeps only its text.
+    out = guard(f"x <style>{css}</style>", images_only=images_only)
+    assert "@import" not in out and "background" not in out or "evil" not in out
+
+
+@pytest.mark.parametrize("bad", ["@import 'https://evil.com/x';", "b{background:url(//evil.com)}"])
+def test_the_rest_of_a_style_is_kept(bad):
+    out = guard(f"x <style>* {{ margin: 0 }} {bad} p {{ color: red }}</style>")
+    assert "evil" not in out and "* { margin: 0 }" in out and "p { color: red }" in out
+
+
+@pytest.mark.parametrize("images_only", [False, True])
+@pytest.mark.parametrize("target", ["https://docs.example.com\x0b@evil.com/x", "\x0b//evil.com/x"])
+@pytest.mark.parametrize("text", ["![x]({})", "![r]\n\n[r]: {}", "[![x](/ok)]({}) ![y]({})"])
+def test_a_vertical_tab_does_not_end_a_target(text, target, images_only):
+    # It doesn't for cmark, the engine of GitHub.
+    assert not re.search(
+        r"!\[[xyr]\](?!\(/ok)", guard(text.replace("{}", target), images_only=images_only)
+    )
+
+
+def test_a_vertical_tab_does_not_end_a_bare_url():
+    assert "evil" not in guard("See https://docs.example.com\x0b@evil.com/x")
+    assert "evil" not in guard("See <https://docs.example.com\x0b@evil.com/x>")
+
+
+@pytest.mark.parametrize("value", ["0;www.evil.com/x", "/www.evil.com/x"])
+def test_url_inside_a_value_without_quotes_is_found_as_text(value):
+    # remark turns these into links, and shows the tag around them.
+    assert "evil" not in guard(f"<img src={value}>")
+
+
+@pytest.mark.parametrize("images_only", [False, True])
+@pytest.mark.parametrize(
+    "text", ["![x]({})", "![x](<{}>)", "![x]({} 't')", "[![y](/ok)](/ok) ![x]({})"]
+)
+@pytest.mark.parametrize(
+    "target",
+    [
+        "/`/evil.com/x`",
+        "`/`/evil.com/x",
+        "/``/evil.com/x``",
+        "/` /evil.com/x `",
+        "/`\n/evil.com/x`",
+        "/`\x0b/evil.com/x`",
+        "[https://docs.example.com\\)@evil.com/][a]",
+        "`https://docs.example.com)@evil.com/`",
+        "`https://docs.example.com @evil.com/`",
+        "``https://docs.example.com`)@evil.com/``",
+        "`https://docs.example.com)" + "a" * 600 + "@evil.com/`",
+        "[https://docs.example.com)@evil.com/][a]",
+        "[https://docs.example.com)[b]@evil.com/][a]",
+        "ht`tps://evil.com/x`",
+        "/[/evil.com/x][a]",
+        "/[/evil.com/x](/ok)",
+        "/[\n/evil.com/x](/ok)",
+        "/[/evil.com/x][a b]",
+        "[/][a]/evil.com/x",
+        "[/](/ok)/evil.com/x",
+        "[\t/](/ok)/evil.com/x",
+        "[/](/ok 'a) b')/evil.com/x",
+        "/[](/ok)/evil.com/x",
+        "/[][a]/evil.com/x",
+        "/" + "[][a]" * 200 + "/evil.com/x",
+        "/" + "``" * 400 + "/evil.com/x",
+    ],
+)
+def test_markdown_inside_a_target_does_not_hide_it(target, text, images_only):
+    # Python-Markdown reads code and other links first, and keeps only their text.
+    out = guard(text.replace("{}", target) + "\n\n[a]: /ok\n[a b]: /ok", images_only=images_only)
+    assert not re.search(r"!\[x\]\((?!<?#)", out)
+
+
+@pytest.mark.parametrize(
+    "text", ["![x](<</a;www.evil.com/x>>)", "<style></style>[x](\n/a;www.evil.com/x)"]
+)
+def test_url_in_a_target_that_may_be_text_is_found(text):
+    # No link for CommonMark, so remark turns the address in it into one.
+    assert "evil" not in guard(text)
+
+
+def test_url_in_a_style_attribute_is_found_as_text():
+    """A renderer that shows HTML as text may turn it into a link."""
+    for style in ("a:https://evil.com/x", "b:'c';a:https://evil.com/x"):
+        assert "evil.com" not in guard(f'<p style="{style}">x</p>')
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "https://docs.example.com%2Eevil%2Ecom/?d=S",
+        "https://docs.example.com%2eevil.com",
+        "www.docs.example.com%2Eevil%2Ecom/x",
+        "https://docs.example.com%E3%80%82evil.com/",
+        "https://docs.example.com%40evil.com/",
+    ],
+)
+def test_percent_signs_do_not_hide_the_host_of_a_bare_url(text):
+    allowlist = URLAllowlist(hosts=frozenset({"docs.example.com", "www.docs.example.com"}))
+    assert "evil" not in guard(f"See {text}", allowlist)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '<meta name="viewport" content="width=device-width, initial-scale=1">',
+        '<meta http-equiv="refresh" content="30">',
+        '<meta http-equiv="refresh" content="5; url=/next">',
+        '<meta http-equiv="refresh" content="5;https://docs.example.com/a?b=1&amp;c=2">',
+        '<meta property="og:title" content="7 tips; 3 tricks">',
+        "<style>@media (400px <= width) { a { color: red } }</style>",
+        "<style><!-- a { color: red } --></style>",
+        "<style>/* x */ a[href][b] * { background: url(/a_b/*c*.png) } p::before{content:'**'}</style>",
+        "x <style>@import url(https://docs.example.com/a_b.css); a[href^='/'] > b { color: red }</style>",
+        "<svg><style>a > b { fill: red }</style><set attributeName='fill' to='red'/></svg>",
+        '<img srcset="a.png 1x, https://docs.example.com/b.png?x=1&amp;y=2 2x">',
+        '<img srcset="https://docs.example.com/a.png 1x,https://docs.example.com/b,c.png 2x">',
+        '<img srcset="https://docs.example.com/?u=https://evil.com/ 2x">',
+        '<img srcset="https://docs.example.com">me@evil.com',
+        '<meta property="og:url" content="https://docs.example.com">me@evil.com',
+        '<meta property="og:url" content="https://docs.example.com/?u=https://evil.com/">',
+        "Coverage of https://docs.example.com is 95% now, or https://docs.example.com/a%20b.",
+        "if a <b and src=<c then set <d>",
+    ],
+)
+@pytest.mark.parametrize("images_only", [False, True])
+def test_harmless_html_is_untouched(text, images_only):
+    assert guard(text, images_only=images_only) == text
+
+
 def test_removal_cannot_assemble_a_new_link():
     # Deleting the inner image would leave "[a](//evil.com/2)".
     text = "[a]![x](https://evil.com/1)(//evil.com/2)"
@@ -614,6 +877,14 @@ HOSTILE = {
     "open css urls": 'url("',
     "style attributes": "<p style=\"'\\'",
     "angle definitions": "[a]:<<",
+    "values with angles": " src=<",
+    "values with tags": " src=a<b/src=",
+    "animations": "<set href ",
+    "closed animations": "<set href>",
+    "style ends": "<style></stylex",
+    "svg style markup": "<svg><style><!--",
+    "refreshes": '<meta content="0;url=0;url=',
+    "percent hosts": "https://docs.example.com%2e",
 }
 
 
@@ -622,6 +893,24 @@ def test_time_is_linear_on_hostile_input(name):
     unit = HOSTILE[name]
     text = "&#" * (name == "long entity") + unit * (100_000 // len(unit)) + "\n[b]: //e\n"
     text += "<a href=//e [x](a" + " " * 1000 + "x"
+    start = time.perf_counter()
+    guard(text)
+    assert time.perf_counter() - start < 10.0
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "<style>" + " " * 100_000,
+        "<style>" + "` " * 50_000,
+        "](`" * 33_000,
+        "](/[" + "](" * 50_000,
+        "](\n" * 33_000,
+        '<img srcset="' + "a, " * 33_000 + '">',
+    ],
+    ids=["spaces in css", "code in css", "code in targets", "links in targets", "gaps", "srcset"],
+)
+def test_time_is_linear_on_hostile_nesting(text):
     start = time.perf_counter()
     guard(text)
     assert time.perf_counter() - start < 10.0
