@@ -30,9 +30,9 @@ What this does not do:
 * An allowed host that redirects, proxies or records requests still leaks. List
   hosts you control, not ones where anybody can open an account.
 * It is not an HTML sanitizer. It looks at the attributes that load or open a
-  URL and at strings in CSS; scripts and CSS escapes are not interpreted, and an
-  ``<iframe srcdoc>`` is always taken out. If the output is rendered
-  as raw HTML, use :func:`~soweak.output.sanitize_html` as well.
+  URL and at the strings and ``url(...)`` in CSS; scripts are not interpreted,
+  and an ``<iframe srcdoc>`` is always taken out. If the output is rendered as
+  raw HTML, use :func:`~soweak.output.sanitize_html` as well.
 * Text that is no link in Markdown is left alone, though some chat clients turn
   it into one: bare e-mail addresses, and domains without ``http://`` or
   ``www.``, such as ``evil.com/x`` or ``//evil.com``.
@@ -167,6 +167,25 @@ def _is_safe(allowlist: URLAllowlist, url: str) -> bool:
         return False
 
 
+def _css_allowed(value: str, allowlist: URLAllowlist) -> bool:
+    """True if a string or ``url(...)`` in CSS is no URL, or an allowed one.
+
+    A URL needs no CSS escapes, and they can hide where it leads or where the
+    string ends. So a value with one passes only if nothing in it can make a URL.
+    """
+    value = value.strip("\"'")
+    if any("\\" in reading for reading in (value, _ENTITIES.sub(_decode, value))):
+        value = _CSS_ESCAPE.sub(_css_character, _ENTITIES.sub(_decode, value))
+        return not any(char in value for char in ":/\\")
+    return _allowed(value, 0, len(value), allowlist)
+
+
+def _css_character(match: re.Match[str]) -> str:
+    if match.group(1):
+        return chr(min(int(match.group(1), 16), 0x10FFFF))
+    return match.group()[1:].strip("\r\n\f")
+
+
 def _is_opaque(text: str, start: int, end: int) -> bool:
     """True for ``word:rest``, which is more often a log line than a link."""
     scheme = _SCHEME.match(_ENTITIES_AND_ESCAPES.sub(_decode, text[start : min(end, start + 64)]))
@@ -231,9 +250,17 @@ _ATTRIBUTE = re.compile(
     re.IGNORECASE,
 )
 _REFRESH = re.compile(r"url\s*=\s*['\"]?", re.IGNORECASE)
-_CSS_URL = re.compile(r"""(?<!\w)url\(\s*("[^"]*"|'[^']*'|[^()\s]*)""", re.IGNORECASE)
+#: "url(" can be written with escapes too: "\75 rl(", "u\rl(".
+_CSS_WS = r"(?:\r\n|[ \t\r\n\f])?"
+_CSS_URL = re.compile(
+    rf"(?<!\w)(?:\\?u|\\0{{0,4}}[57]5{_CSS_WS})(?:\\?r|\\0{{0,4}}[57]2{_CSS_WS})"
+    rf"(?:\\?l|\\0{{0,4}}[46]c{_CSS_WS})\(\s*"
+    rf"""("[^"]*"|'[^']*'|(?:\\[0-9a-f]{{1,6}}{_CSS_WS}|\\[^\r\n\f]|[^() \t\r\n\f\\])*)""",
+    re.IGNORECASE,
+)
 #: In CSS a string can be a URL: "@import '...'", "image-set('...')".
 _CSS_STRING = re.compile(r"""("[^"]*(?:"|\Z)|'[^']*(?:'|\Z))""")
+_CSS_ESCAPE = re.compile(rf"\\(?:([0-9a-fA-F]{{1,6}}){_CSS_WS}|\r\n|[\s\S]|\Z)")
 _STYLE_BLOCK = re.compile(r"<style(?![\w\-])[\s\S]*?(?:</style|\Z)", re.IGNORECASE)
 #: Where attributes can be: in a tag, or in "{...}" after an image.
 _ATTRIBUTES = re.compile(r"<[A-Za-z]|\{")
@@ -371,7 +398,13 @@ class _Scanner:
         if self.text[start : start + 1] == "<":
             if angle := _ANGLE.match(self.text, start):
                 return angle.start(1), angle.end(1), angle.end()
-            return start + 1, end, end
+            # Python-Markdown drops every "<" in front, and every ">" behind.
+            after = end
+            while start < end and self.text[start] == "<":
+                start += 1
+            while start < end and self.text[end - 1] == ">":
+                end -= 1
+            return start, end, after
         return start, end, end
 
     def _inline_links(self) -> set[int]:
@@ -443,8 +476,8 @@ class _Scanner:
         text = self.text
         closes = dict(self._labels)
         for opened, close in self._labels:
-            if close in definitions:
-                continue
+            if close in definitions and text[opened - 1 : opened] != "!":
+                continue  # but "![a]: b" is an image, and then the text ": b"
             if close in links and text[opened - 1 : opened] != "]":  # but "[a][b](c)" can use b
                 continue
             if _label(text[opened + 1 : close]) not in bad:
@@ -491,16 +524,24 @@ class _Scanner:
         text = self.text
         for match in _overlapping(_CSS_URL, text, 1):
             start, end = match.span(1)
-            value = _ENTITIES.sub(_decode, match.group(1)).strip("\"'")
-            if not self._note(start, end, _allowed(value, 0, len(value), self.allowlist, False)):
+            if not self._note(start, end, _css_allowed(match.group(1), self.allowlist)):
                 self._add(start, end, "html", True, [(start, end, "#")])
 
         for block in _STYLE_BLOCK.finditer(text):
             for match in _overlapping(_CSS_STRING, block.group(), 1):
                 start, end = (block.start() + pos for pos in match.span(1))
                 start, end = start + 1, end - (text[end - 1] == text[start] and end - start > 1)
-                if not self._note(start, end, _allowed(text, start, end, self.allowlist, False)):
+                if not self._note(start, end, _css_allowed(match.group(1), self.allowlist)):
                     self._add(start, end, "html", True, [(start, end, "#")])
+            if "&" not in block.group():
+                continue
+            # Inside an <svg> the character references count. Without them, what
+            # is left is what was checked above.
+            css = _ENTITIES.sub(_decode, block.group())
+            if not all(_css_allowed(value, self.allowlist) for value in _css_values(css)):
+                at = block.start()
+                edits = [(at + m.start(), at + m.end(), "") for m in _ENTITIES.finditer(block[0])]
+                self._add(at, block.end(), "html", True, edits)
 
         first = _ATTRIBUTES.search(text)
         if first is None:
@@ -517,9 +558,12 @@ class _Scanner:
             if not urls and name != "srcdoc":
                 continue
             # "srcdoc" holds a whole document: it isn't searched, it always goes.
-            ok = name != "srcdoc" and all(
-                _allowed(u, 0, len(u), self.allowlist, False) for u in urls
-            )
+            if name == "style":
+                ok = all(_css_allowed(u, self.allowlist) for u in urls)
+            else:
+                ok = name != "srcdoc" and all(
+                    _allowed(u, 0, len(u), self.allowlist, False) for u in urls
+                )
             i = bisect_right(tags, match.start(), key=lambda t: t.start) - 1
             tag = tags[i] if i >= 0 and match.start() < tags[i].end else None
             in_tag = tag is not None and tag.valid and text[tag.start - 1 : tag.start] != "\\"
@@ -543,9 +587,10 @@ class _Scanner:
             return _ENTITIES.sub(_decode, value).split()
         if name == "content":  # <meta http-equiv="refresh" content="0; url=...">
             return _REFRESH.split(_ENTITIES.sub(_decode, value))[1:]
-        if name == "style":  # url(...) is looked for in the whole text
+        if name == "style":
             css = _ENTITIES.sub(_decode, value)
-            return [m.group(1).strip("\"'") for m in _overlapping(_CSS_STRING, css, 1)]
+            # As it is written, url(...) is looked for in the whole text.
+            return list(_css_values(css, _CSS_STRING) if css == value else _css_values(css))
         if name == "srcdoc":
             return []
         return [value]
@@ -668,12 +713,22 @@ def _overlapping(
     """Like ``finditer``, but also looks inside values in quotes.
 
     What looks like one long quoted value may be the end of one tag and the
-    start of the next.
+    start of the next, and "url(a{b:url(//c)" may hold a second ``url(...)``.
     """
     while match := pattern.search(text, pos):
         yield match
-        quoted = text[match.start(group) : match.start(group) + 1] in ("'", '"')
-        pos = match.start(group) + 1 if quoted else max(match.end(), pos + 1)
+        start = match.start(group)
+        if text[start : start + 1] in ("'", '"'):
+            pos = start + 1
+        else:
+            pos = start if pattern is _CSS_URL else max(match.end(), pos + 1)
+
+
+def _css_values(css: str, *patterns: re.Pattern[str]) -> Iterator[str]:
+    """Every string and ``url(...)`` in the CSS, quotes included."""
+    for pattern in patterns or (_CSS_STRING, _CSS_URL):
+        for match in _overlapping(pattern, css, 1):
+            yield match.group(1)
 
 
 def _label(label: str) -> str:

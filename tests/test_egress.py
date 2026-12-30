@@ -99,6 +99,8 @@ def test_reference_definition_and_every_use_are_reported():
         "[r]: <//evil.com/x>",
         "> [r]: //evil.com/x",
         "> [r]:\n> //evil.com/x",
+        "[r]: <<//evil.com/x>",
+        "[r]: <<<//evil.com/x>>>",
         "- [r]: //evil.com/x",
         "[^1]: [r]: //evil.com/x",
         "[R]: //evil.com/x",
@@ -426,11 +428,17 @@ def test_images_only_removes_reference_images_but_keeps_reference_links():
         "<link rel=stylesheet x [a](//evil.com/x)",
         "![r][ok]\n\n[r]: //evil.com/x\n```\n[ok]: /ok\n```",
         "![a][r](t)\n\n[r]: //evil.com/x",
+        "[r]: //evil.com/x\n\n![r]: //evil.com/y",
     ],
 )
 def test_images_only_cannot_be_talked_out_of_seeing_an_image(text):
     assert signals(text, images_only=True)
     guard(text, images_only=True)
+
+
+def test_image_followed_by_a_colon_is_removed():
+    text = "[r]: //evil.com/x\n\n![r]: //evil.com/y"
+    assert guard(text, images_only=True) == "[r]: //evil.com/x\n\n: //evil.com/y"
 
 
 @pytest.mark.parametrize(
@@ -455,12 +463,80 @@ def test_css_and_embedded_documents_are_searched(text, images_only):
     assert "evil.com" not in guard(text, images_only=images_only)
 
 
+@pytest.mark.parametrize("before", ["url(", "url(<style>a{b:", "url(x{b:", "url( url("])
+@pytest.mark.parametrize("images_only", [False, True])
+def test_css_url_inside_another_is_found(before, images_only):
+    text = f"{before}url(//evil.com/x)"
+    assert "//evil.com/x" in spans(text, images_only=images_only)
+    assert "evil.com" not in guard(text, images_only=images_only)
+
+
+#: In CSS "\." is ".", "\2e " too, and "\" before a line break is nothing.
+CSS_ESCAPES = [
+    r"@import 'https://docs.example.com\.evil.com/x';",
+    r"@import 'https://docs.example.com\2e evil.com/x';",
+    r"@import 'https://docs.example.com\00002eevil.com/x';",
+    "@import 'https://docs.example.com\\\n.evil.com/x';",
+    r"@import '\68ttps://evil.com/x';",
+    r"@import '\2f\2f evil.com/x';",
+    r"@import 'https://docs.example.com\'@evil.com/x';",
+    r"a{background:url(https://docs.example.com\.evil.com/x)}",
+    r"a{background:url('https://docs.example.com\.evil.com/x')}",
+    r"a{background:url('https://docs.example.com\'@evil.com/x')}",
+    r"a{background:url(https://docs.example.com\(@evil.com/x)}",
+    r"a{background:url(\68 ttps://evil.com/x)}",
+    r"a{background:url(\2f /evil.com/x)}",
+    r"a{background:u\rl(//evil.com/x)}",
+    r"a{background:\75 r\6c(//evil.com/x)}",
+    r"a{background:\000055\52L(//evil.com/x)}",
+    "a{background:url(https://docs.example.com\u00a0@evil.com/x)}",  # no space in CSS
+]
+
+
+@pytest.mark.parametrize("css", CSS_ESCAPES)
+@pytest.mark.parametrize("images_only", [False, True])
+def test_css_escapes_do_not_hide_a_target(css, images_only):
+    declaration = css.removeprefix("a{").removesuffix("}")
+    for text in (
+        f"<style>{css}</style>",
+        f'<p style="{declaration}">x</p>',
+        f'<p style="{declaration.replace(chr(92), "&#92;")}">x</p>',
+    ):
+        assert signals(text, images_only=images_only), text
+        out = guard(text, images_only=images_only)
+        assert "/evil.com" not in out.replace("\\", "/"), out
+    # In an <svg>, character references in a <style> count. They are taken out,
+    # so what is left is read the same way everywhere.
+    text = f"<svg><style>{css.replace(chr(92), '&#92;')}</style></svg>"
+    assert signals(text, images_only=images_only), text
+    assert "&" not in guard(text, images_only=images_only)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '<p style="background:&#117;rl(//evil.com/x)">x</p>',
+        '<p style="background:&#117;&#114;l(&#47;/evil.com/x)">x</p>',
+        "<svg><style>a{fill:&#117;rl(//evil.com/x)}</style></svg>",
+        "<svg><style>@import &quot;//evil.com/x&quot;;</style></svg>",
+    ],
+)
+@pytest.mark.parametrize("images_only", [False, True])
+def test_character_references_do_not_hide_a_target_in_css(text, images_only):
+    assert signals(text, images_only=images_only)
+    assert "&" not in guard(text, images_only=images_only)
+
+
 @pytest.mark.parametrize(
     "text",
     [
         '<style>a { font-family: "Open Sans", \'Arial\'; content: "" }</style>',
         "<style>@import 'theme.css'; @import \"https://docs.example.com/a.css\";</style>",
         "<p style=\"font-family: 'Open Sans'; color: red\">x</p>",
+        r'<style>q::before { content: "\201C" } i { content: "\f101"; quotes: "\"" "\"" }</style>',
+        r"<style>.sm\:flex, .w-1\/2 { background: url(a\ b.png) }</style>",
+        "<style>a > b { content: '&amp;' }</style>",
+        "Escape it: u\\rl, \\75 and url(\\) are CSS; `a\\.b` is a regex.",
     ],
 )
 @pytest.mark.parametrize("images_only", [False, True])
@@ -529,6 +605,15 @@ HOSTILE = {
     "overlapping definitions": "![^1]:&quot;",
     "overlapping tags and links": "</-&#93;](",
     "disguised definitions": "&#91;https&colon;//evil.com</[^1]:",
+    "strings in css": "<style>\"'",
+    "escaped quotes in css": '<style>\\"',
+    "references in css": "<style>&quot;",
+    "css urls": "url(",
+    "css urls with escapes": "url(\\",
+    "escaped css urls": "\\75 ",
+    "open css urls": 'url("',
+    "style attributes": "<p style=\"'\\'",
+    "angle definitions": "[a]:<<",
 }
 
 
