@@ -30,7 +30,9 @@ something, the handler therefore raises instead of sending the original. Use
 
 The adapters now scan content that they used to skip: OpenAI messages whose
 content is a list of parts, tool results, tool calls made by the model (at the
-`TOOL_CALL` boundary), async clients and streams.
+`TOOL_CALL` boundary), async clients and streams. The results of tools that the
+provider runs, such as a code interpreter, are checked too, and so are the names of
+fields in tool data and the error text of a failed tool.
 
 ### Generation APIs that soweak can't guard are refused
 
@@ -42,9 +44,10 @@ call without protection, say so:
 client.unguarded.beta.messages.create(...)
 ```
 
-This includes `images`, `audio` and `batches` on `SecureOpenAI`. Streamed audio
-raises `ValueError`, because the sound would play before its transcript could be
-checked.
+This includes `images`, `audio`, `batches` and `chat.completions.list` on
+`SecureOpenAI`. Streamed audio raises `ValueError`, because the sound would play
+before its transcript could be checked. So does `should_return_http_response` in
+`SecureGenAI`, which returns the reply as raw bytes.
 
 `SecureGemini` refuses `enable_automatic_function_calling` for the same
 reason. `SecureGenAI`, for the current `google-genai` SDK, does support
@@ -116,6 +119,9 @@ budget.charge("alice", 5_000, preflight=True)
   still clears everything and logs a warning.
 - `scope_attr` must name a field of `Context`. A typo used to put every user in
   one shared bucket.
+- `charge(scope=None, ...)` now charges the scope `"default"`, the one that
+  `BudgetEnforcer` checks for callers without a user id. Before, the enforcer
+  looked at a budget to which nothing had been charged.
 - Some prices in `DEFAULT_PRICING` were wrong and are corrected. Pass your own
   `pricing=` for anything you bill on.
 
@@ -140,7 +146,10 @@ end up in logs. It is still in `matched_text`.
 
 - `is_safe_sql` returns `False` for every statement except `SELECT`, `INSERT`,
   `UPDATE` and `DELETE`, and DDL with `allow_ddl=True`. `EXEC`, `PRAGMA`, `SHOW`,
-  `CALL`, `SET`, `EXPLAIN` and `BEGIN` used to pass.
+  `CALL`, `SET`, `EXPLAIN` and `BEGIN` used to pass. It also refuses text that
+  databases read differently, such as a line comment that ends in a lone carriage
+  return, `q'...'` strings, and statements of SQL Server without a semicolon
+  between them.
 - `sanitize_html` checks the URL in every attribute that can hold one.
   `allowed_attrs={}` now means "no attributes"; it used to mean the default.
 - `URLAllowlist.is_safe` refuses URLs with a backslash, white space or a user
@@ -159,7 +168,8 @@ end up in logs. It is still in `matched_text`.
 
 An unknown key, such as `min_severty`, is now an error that names the rule. It
 used to be ignored, which left you with a weaker policy than you wrote. The same
-goes for inline pattern packs, which also need at least one pattern.
+goes for inline pattern packs, which also need at least one pattern. A key that is
+there twice in one block, such as two `enforce:` entries, is an error too.
 
 ### The command line has a third exit code
 

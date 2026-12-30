@@ -143,7 +143,10 @@ Categories are given as 2025 id / 2026 id.
 * **The link guard trusts the hosts you list.** One that redirects, proxies or
   records requests still leaks. Text that isn't a link in Markdown is left alone,
   though some chat clients turn it into one: `evil.com/x`, `//evil.com`, e-mail
-  addresses. Unusual harmless URLs may be removed.
+  addresses. Unusual harmless URLs may be removed. Renderers disagree about what
+  is a link, so there can be forms we don't know. For a chat in a browser, also
+  set a `Content-Security-Policy` with `img-src` and `style-src`: the browser then
+  refuses to load what the guard missed.
 * **MCP pinning covers definitions, not behaviour.** Without a lock, `McpGuard`
   trusts the first definition it sees of each tool. The scan misses rewording,
   other languages and encoded text. Prompts, resources, sampling requests, images

@@ -668,11 +668,11 @@ class _Scanner:
             ends = {t.start: t.end for t in tags}
             for match in _ANIMATION.finditer(text):
                 start = match.start()
-                end = ends.get(start)
-                if end is None:  # unfinished: it can still become one
+                tag_end = ends.get(start)
+                if tag_end is None:  # unfinished: it can still become one
                     self._add(start, match.end(), "html", True, [(start, start + 1, "")])
-                elif "href" in _ENTITIES.sub(_decode, text[start:end]).lower():
-                    self._add(start, end, "html", True, [(start, end, "")])
+                elif "href" in _ENTITIES.sub(_decode, text[start:tag_end]).lower():
+                    self._add(start, tag_end, "html", True, [(start, tag_end, "")])
         # After an unfinished "<link", the next link's href can end up in that tag.
         self._loads_after = broken
 

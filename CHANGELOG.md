@@ -36,9 +36,11 @@ but requests that used to slip through may now be blocked or redacted.
 - **An `async def` approval handler approved every call**, and any truthy return
   value counted as approval.
 - **An overspent budget kept accepting calls**, because the charge that crossed
-  the limit was forgotten.
+  the limit was forgotten. Callers without a user id were charged to one budget
+  and checked against another.
 - **Rate limits put every user in one bucket** when `scope_attr` was misspelled.
-- **Mistakes in a policy file were ignored**, which left a weaker policy.
+- **Mistakes in a policy file were ignored**, which left a weaker policy. That
+  includes a key that is there twice, where the last one silently won.
 - **Text past the 512th token was not seen by classifiers**, and two toxicity
   models were read at the wrong label.
 - **`soweak audit deps` missed blocked packages** whose name was written with a
@@ -50,7 +52,8 @@ but requests that used to slip through may now be blocked or redacted.
 - **`sanitize_html` let script URLs through** when the scheme contained a tab, or
   in attributes such as `formaction` and `xlink:href`.
 - **`is_safe_sql` accepted** `EXEC`, `PRAGMA`, `ATTACH`, `COPY`, `pg_sleep()`,
-  `load_file()` and conditions like `OR 2=2`.
+  `load_file()` and conditions like `OR 2=2`. It also missed statements that only
+  one database sees, because databases read comments and quotes differently.
 - **`URLAllowlist` accepted URLs that browsers read differently**, such as those
   with a backslash or a user name.
 - **Private keys were not redacted.** Only the header was, and the most common
