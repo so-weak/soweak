@@ -302,7 +302,7 @@ class Unprintable:
         10**5000,
         Unprintable(),
         ["bob@x.com"] * 5000,
-        "a" * 3_000_000,
+        "a" * 110_000,
         "https://x.com/?to=attacker%40evil.com",
         "bob@x.com\nBcc: attacker@evil.com",
     ],

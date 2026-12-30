@@ -888,32 +888,40 @@ HOSTILE = {
 }
 
 
+def assert_linear(build):
+    """Four times the text may take about four times as long; quadratic code takes 16 times.
+
+    The ratio, unlike a number of seconds, is the same on a slow machine.
+    """
+
+    def seconds(size):
+        text = build(size)
+        start = time.process_time()
+        guard(text)
+        return time.process_time() - start
+
+    long = seconds(100_000)
+    assert long < 1.0 or long < 8 * seconds(25_000)
+
+
 @pytest.mark.parametrize("name", HOSTILE)
 def test_time_is_linear_on_hostile_input(name):
-    unit = HOSTILE[name]
-    text = "&#" * (name == "long entity") + unit * (100_000 // len(unit)) + "\n[b]: //e\n"
-    text += "<a href=//e [x](a" + " " * 1000 + "x"
-    start = time.perf_counter()
-    guard(text)
-    assert time.perf_counter() - start < 10.0
+    start, unit = "&#" * (name == "long entity"), HOSTILE[name]
+    end = "\n[b]: //e\n<a href=//e [x](a" + " " * 1000 + "x"
+    assert_linear(lambda size: start + unit * (size // len(unit)) + end)
 
 
 @pytest.mark.parametrize(
-    "text",
-    [
-        "<style>" + " " * 100_000,
-        "<style>" + "` " * 50_000,
-        "](`" * 33_000,
-        "](/[" + "](" * 50_000,
-        "](\n" * 33_000,
-        '<img srcset="' + "a, " * 33_000 + '">',
-    ],
-    ids=["spaces in css", "code in css", "code in targets", "links in targets", "gaps", "srcset"],
+    ("start", "unit"),
+    [("<style>", " "), ("<style>", "` "), ("", "](`"), ("](/[", "]("), ("", "](\n")],
+    ids=["spaces in css", "code in css", "code in targets", "links in targets", "gaps"],
 )
-def test_time_is_linear_on_hostile_nesting(text):
-    start = time.perf_counter()
-    guard(text)
-    assert time.perf_counter() - start < 10.0
+def test_time_is_linear_on_hostile_nesting(start, unit):
+    assert_linear(lambda size: start + unit * (size // len(unit)))
+
+
+def test_time_is_linear_on_a_long_srcset():
+    assert_linear(lambda size: '<img srcset="' + "a, " * (size // 3) + '">')
 
 
 # --- streams -----------------------------------------------------------------

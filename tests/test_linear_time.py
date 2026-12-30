@@ -29,6 +29,8 @@ from soweak.output import is_safe_sql, sanitize_html
 
 SIZE = 100_000
 LIMIT_SECONDS = 2.0
+#: For code that isn't one regular expression: coverage slows it several times.
+CODE_LIMIT_SECONDS = 10.0
 
 # OUTPUT_DLP_PACK contains all of INPUT_DLP_PACK.
 PATTERNS = [
@@ -173,9 +175,8 @@ def test_sanitize_html_is_linear(shape, installed: bool, monkeypatch) -> None:
     if installed:
         pytest.importorskip("bleach")
     monkeypatch.setattr(output, "_HAS_BLEACH", installed)
-    # bleach is linear on what it is given, but slower.
-    limit = LIMIT_SECONDS * (4 if installed else 1)
-    assert cpu_seconds(partial(sanitize_html, build(*shape)), limit) < limit
+    seconds = cpu_seconds(partial(sanitize_html, build(*shape)), CODE_LIMIT_SECONDS)
+    assert seconds < CODE_LIMIT_SECONDS
 
 
 @pytest.mark.parametrize("installed", [False, True], ids=["bundled", "sqlparse"])
@@ -210,7 +211,8 @@ def test_is_safe_sql_is_linear(shape, installed: bool, monkeypatch) -> None:
     if installed:
         pytest.importorskip("sqlparse")
     monkeypatch.setattr(output, "_HAS_SQLPARSE", installed)
-    assert cpu_seconds(partial(is_safe_sql, build(*shape))) < LIMIT_SECONDS
+    seconds = cpu_seconds(partial(is_safe_sql, build(*shape)), CODE_LIMIT_SECONDS)
+    assert seconds < CODE_LIMIT_SECONDS
 
 
 @pytest.mark.parametrize(
@@ -219,4 +221,5 @@ def test_is_safe_sql_is_linear(shape, installed: bool, monkeypatch) -> None:
 def test_repetition_detector_is_linear(shape) -> None:
     detector = RepetitionDetector(window_size=SIZE)
     payload = Payload(Boundary.OUTPUT, text=build(*shape) + "!")
-    assert cpu_seconds(lambda: list(detector.inspect(payload, Context()))) < LIMIT_SECONDS
+    seconds = cpu_seconds(lambda: list(detector.inspect(payload, Context())), CODE_LIMIT_SECONDS)
+    assert seconds < CODE_LIMIT_SECONDS
