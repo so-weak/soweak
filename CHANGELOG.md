@@ -4,7 +4,7 @@ All notable changes to soweak are documented here. The project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [3.12.0] — UNRELEASED
+## [3.12.0] — 2026-12-30
 
 A security release. A review found that several documented defenses did not
 work in practice. They are fixed here, with tests that run the real SDKs.

@@ -245,13 +245,13 @@ def _references(value: str) -> list[list[_Form]]:
 
 #: Words that fields are named with. As a key they describe the value, and
 #: untrusted text is full of them.
-_FIELD_WORDS = frozenset(
-    "account address addresses amount bcc body cc channel contact contacts content country "
-    "data date description display domain e email emails first from full host href id ids "
-    "kind label last link mail message mobile name names number path phone port primary "
-    "recipient recipients reply subject target text title to type uri url urls user username "
-    "value values".split()  # noqa: SIM905 - easier to read
-)
+_FIELD_WORDS = frozenset("""
+    account address addresses amount bcc body cc channel contact contacts content country
+    data date description display domain e email emails first from full host href id ids
+    kind label last link mail message mobile name names number path phone port primary
+    recipient recipients reply subject target text title to type uri url urls user username
+    value values
+    """.split())  # noqa: SIM905 - easier to read than a list of strings
 _WORDS_IN_NAME = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+|[^\W\d_a-zA-Z]+")
 
 
