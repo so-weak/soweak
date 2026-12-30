@@ -30,7 +30,8 @@ What this does not do:
 * An allowed host that redirects, proxies or records requests still leaks. List
   hosts you control, not ones where anybody can open an account.
 * It is not an HTML sanitizer. It looks at the attributes that load or open a
-  URL; scripts and CSS escapes are not interpreted. If the output is rendered
+  URL and at strings in CSS; scripts and CSS escapes are not interpreted, and an
+  ``<iframe srcdoc>`` is always taken out. If the output is rendered
   as raw HTML, use :func:`~soweak.output.sanitize_html` as well.
 * Text that is no link in Markdown is left alone, though some chat clients turn
   it into one: bare e-mail addresses, and domains without ``http://`` or
@@ -225,12 +226,15 @@ _AUTOLINK = re.compile(r"<([A-Za-z][A-Za-z0-9+.\-]{1,31}):([^<>]*)>")
 
 _ATTRIBUTE = re.compile(
     r"""(?<=[\s"'/{:])(src|href|srcset|imagesrcset|poster|background|data|action"""
-    r"""|formaction|ping|cite|longdesc|lowsrc|dynsrc|content)\s*=\s*"""
+    r"""|formaction|ping|cite|longdesc|lowsrc|dynsrc|content|manifest|style|srcdoc)\s*=\s*"""
     r"""("[^"]*"|'[^']*'|["'][^>]*|[^ \t\r\n\f\v>]+)""",
     re.IGNORECASE,
 )
 _REFRESH = re.compile(r"url\s*=\s*['\"]?", re.IGNORECASE)
 _CSS_URL = re.compile(r"""(?<!\w)url\(\s*("[^"]*"|'[^']*'|[^()\s]*)""", re.IGNORECASE)
+#: In CSS a string can be a URL: "@import '...'", "image-set('...')".
+_CSS_STRING = re.compile(r"""("[^"]*(?:"|\Z)|'[^']*(?:'|\Z))""")
+_STYLE_BLOCK = re.compile(r"<style(?![\w\-])[\s\S]*?(?:</style|\Z)", re.IGNORECASE)
 #: Where attributes can be: in a tag, or in "{...}" after an image.
 _ATTRIBUTES = re.compile(r"<[A-Za-z]|\{")
 _TAG_START = re.compile(r"<([A-Za-z][^\s/<>\"'=]*)")
@@ -491,6 +495,13 @@ class _Scanner:
             if not self._note(start, end, _allowed(value, 0, len(value), self.allowlist, False)):
                 self._add(start, end, "html", True, [(start, end, "#")])
 
+        for block in _STYLE_BLOCK.finditer(text):
+            for match in _overlapping(_CSS_STRING, block.group(), 1):
+                start, end = (block.start() + pos for pos in match.span(1))
+                start, end = start + 1, end - (text[end - 1] == text[start] and end - start > 1)
+                if not self._note(start, end, _allowed(text, start, end, self.allowlist, False)):
+                    self._add(start, end, "html", True, [(start, end, "#")])
+
         first = _ATTRIBUTES.search(text)
         if first is None:
             return
@@ -503,9 +514,12 @@ class _Scanner:
                 end -= end > start and text[end - 1] == quote
             name = match.group(1).lower()
             urls = self._attribute_urls(name, text[start:end])
-            if not urls:
+            if not urls and name != "srcdoc":
                 continue
-            ok = all(_allowed(u, 0, len(u), self.allowlist, False) for u in urls)
+            # "srcdoc" holds a whole document: it isn't searched, it always goes.
+            ok = name != "srcdoc" and all(
+                _allowed(u, 0, len(u), self.allowlist, False) for u in urls
+            )
             i = bisect_right(tags, match.start(), key=lambda t: t.start) - 1
             tag = tags[i] if i >= 0 and match.start() < tags[i].end else None
             in_tag = tag is not None and tag.valid and text[tag.start - 1 : tag.start] != "\\"
@@ -529,6 +543,11 @@ class _Scanner:
             return _ENTITIES.sub(_decode, value).split()
         if name == "content":  # <meta http-equiv="refresh" content="0; url=...">
             return _REFRESH.split(_ENTITIES.sub(_decode, value))[1:]
+        if name == "style":  # url(...) is looked for in the whole text
+            css = _ENTITIES.sub(_decode, value)
+            return [m.group(1).strip("\"'") for m in _overlapping(_CSS_STRING, css, 1)]
+        if name == "srcdoc":
+            return []
         return [value]
 
     # --- bare URLs -----------------------------------------------------------

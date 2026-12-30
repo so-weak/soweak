@@ -89,6 +89,8 @@ def test_text_from_the_server_cannot_control_the_terminal(tmp_path: Path, capsys
         ('{"other": 1}', []),
         ('[{"description": "no name"}]', []),
         ("7", []),
+        ('{"tools": [{"name": "a"}], "nextCursor": "p2"}', []),  # not all of the tools
+        ('{"result": {"tools": [{"name": "a"}], "next_cursor": "p2"}}', []),
         ('[{"name": "a"}]', ["--lock", "missing.lock"]),
     ],
 )

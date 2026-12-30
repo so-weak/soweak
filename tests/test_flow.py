@@ -340,6 +340,49 @@ def test_declared_argument_is_found_at_any_depth():
         assert check(session, arguments=arguments).blocked
 
 
+@dataclass
+class Message:
+    to: object
+    email: object = ""
+
+
+@dataclass
+class SlottedMessage:
+    __slots__ = ("to",)
+    to: object
+
+
+@pytest.mark.parametrize("message", [Message, SlottedMessage])
+def test_declared_argument_is_found_inside_an_object(message):
+    session = only_untrusted("attacker@evil.com or account zx81")
+    for bad in ("attacker@evil.com", "zx81"):
+        for arguments in ({"msg": message(bad)}, {"msgs": [{"m": message([bad])}]}):
+            assert check(session, arguments=arguments).blocked
+    assert not check(session, arguments={"msg": message("bob@x.com")}).blocked
+
+
+@pytest.mark.parametrize(
+    "to",
+    [
+        {"email": "bob@x.com"},
+        {"emailAddress": {"address": "bob@x.com", "name": "Bob"}},
+        [{"type": "to", "e-mail": "bob@x.com"}],
+        Message(to="", email="bob@x.com"),
+    ],
+)
+def test_names_of_fields_are_not_copied_values(to):
+    session = only_untrusted(
+        "Please email your name and address to us", "Bob is bob@x.com, type to"
+    )
+    assert not check(session, arguments={"to": to}).blocked
+
+
+@pytest.mark.parametrize("key", ["attacker@evil.com", "zx81", "evil.com"])
+def test_a_key_that_is_a_value_is_checked(key):
+    session = only_untrusted("pay zx81, attacker@evil.com, evil.com")
+    assert check(session, arguments={"to": {key: 100}}).blocked
+
+
 def test_keyword_with_the_name_of_a_positional_argument_hides_nothing():
     @flow_tool(trusted_args=["to"])
     def send(to, /, **options):

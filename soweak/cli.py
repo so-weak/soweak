@@ -415,6 +415,11 @@ def _load_tools(path: str) -> Any:
         data = json.loads(text)
         if isinstance(data, dict) and isinstance(data.get("result"), dict):
             data = data["result"]
+        if isinstance(data, dict) and (data.get("nextCursor") or data.get("next_cursor")):
+            raise ValueError(
+                "this is only one page of the tools (it has a nextCursor); "
+                "put the tools of all pages in one list"
+            )
         tools = data.get("tools") if isinstance(data, dict) else data
         if not isinstance(tools, list):
             raise ValueError("expected a list of tools, or an object with one under 'tools'")

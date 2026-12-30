@@ -368,16 +368,25 @@ _SUSPICIOUS_IN_CODE = re.compile(
     r"|\b(?:load_file|load_extension|readfile|writefile|pg_read_\w+|pg_ls_\w+|lo_import|lo_export"
     r"|openrowset|opendatasource|dblink\w*|pg_sleep\w*|sleep|benchmark)\s*\("
     r"|\bINTO\s+(?:OUTFILE|DUMPFILE)\b|\bWAITFOR\s+(?:DELAY|TIME)\b"
+    # names and strings spelled with escapes
+    r"|\bU&'"
     # SQL Server needs no semicolon before the next statement
     r"|\bEXEC(?:UTE)?\s*\(|\bEXEC(?:UTE)?\s+(?!(?:FROM|AS|IS|IN|AND|OR)\b)[\w@\[]",
     re.IGNORECASE,
 )
 
 
-def _read_sql(sql: str, reading: re.Pattern[str]) -> tuple[str, bool] | None:
-    """The code in ``sql`` and whether every quote and comment is closed.
+#: A quoted name that is called or qualified: "pg_sleep"(10), "UTL_HTTP"."REQUEST".
+_CALLED_NAME = re.compile(r"'(\d+)'(?=\s*[.(])")
+_SIMPLE_NAME = re.compile(r"""["`\[](\w+)["`\]]""")
 
-    None if it holds a comment that MySQL executes.
+
+def _read_sql(sql: str, reading: re.Pattern[str]) -> tuple[str, str, bool] | None:
+    """The code in ``sql``, the same with called names unquoted, and whether
+    every quote and comment is closed.
+
+    None if it holds a comment that MySQL executes, or one inside another:
+    databases disagree on where that ends.
     """
     numbers: dict[str, int] = {}
     closed = True
@@ -388,7 +397,7 @@ def _read_sql(sql: str, reading: re.Pattern[str]) -> tuple[str, bool] | None:
         parts.append(sql[pos : match.start()])
         pos = match.end()
         if match["comment"] is not None:
-            if found.startswith(("/*!", "/*M!")):
+            if found.startswith(("/*!", "/*M!")) or (found[0] == "/" and "/*" in found[2:]):
                 return None
             closed &= not found.startswith("/*") or (len(found) > 3 and found.endswith("*/"))
             parts.append(" ")
@@ -396,7 +405,10 @@ def _read_sql(sql: str, reading: re.Pattern[str]) -> tuple[str, bool] | None:
             closed &= pos < len(sql) or (len(found) > 1 and found[-1] in "'\"`]$")
             parts.append(f"'{numbers.setdefault(found, len(numbers))}'")
     parts.append(sql[pos:])
-    return "".join(parts), closed
+    code = "".join(parts)
+    names = {str(i): name[1] for q, i in numbers.items() if (name := _SIMPLE_NAME.fullmatch(q))}
+    called = _CALLED_NAME.sub(lambda m: names.get(m[1], m[0]), code) if names else code
+    return code, called, closed
 
 
 def _statement_type(statement: str) -> str:
@@ -441,9 +453,9 @@ def is_safe_sql(sql: str, allow_ddl: bool = False) -> bool:
         read = _read_sql(sql, reading)
         if read is None:
             return False
-        code, closed = read
+        code, called, closed = read
         any_closed |= closed
-        if _SUSPICIOUS_IN_CODE.search(code) or (not allow_ddl and _DDL_IN_CODE.search(code)):
+        if _SUSPICIOUS_IN_CODE.search(called) or (not allow_ddl and _DDL_IN_CODE.search(code)):
             return False
         if any(s.strip() and _statement_type(s) not in allowed for s in code.split(";")):
             return False

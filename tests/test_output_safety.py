@@ -394,3 +394,39 @@ def test_allow_ddl_allows_only_ddl_more(sql_backend: str) -> None:
     assert is_safe_sql("GRANT SELECT ON t TO bob", allow_ddl=True)
     assert is_safe_sql("TRUNCATE TABLE t; SELECT 1", allow_ddl=True)
     assert not is_safe_sql("CREATE TABLE t (a INT); EXEC sp_who", allow_ddl=True)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        # PostgreSQL and SQL Server nest comments: the quote is still in one.
+        "SELECT 1 /* /* */ ' */ ; DROP TABLE users; --'",
+        "SELECT 1 /*/* */ ' */ ; DROP TABLE users; --'",
+        # A quoted name can be called like any other.
+        "SELECT \"pg_read_file\"('/etc/passwd')",
+        'SELECT "pg_sleep"(10)',
+        'SELECT pg_catalog."pg_sleep" /* */ (10)',
+        "SELECT * FROM [openrowset] ('a', 'b', 'c')",
+        "SELECT `load_file`('/etc/passwd')",
+        'SELECT "UTL_HTTP"."REQUEST"(\'http://evil.com\') FROM dual',
+        # Spelled with escapes, which this function doesn't decode.
+        'SELECT U&"\\0070g_sleep"(10)',
+        # A quoted name must not pass for the verb of the statement.
+        'WITH "select" (a) AS (SELECT 1) MERGE INTO t USING s ON a = b WHEN MATCHED THEN DELETE',
+    ],
+)
+def test_sql_hidden_in_comments_and_quoted_names_is_refused(sql: str, sql_backend: str) -> None:
+    assert not is_safe_sql(sql)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        'INSERT INTO "users" ("name", "sleep") VALUES (\'a\', 1)',
+        "INSERT INTO [dbo].[users] ([name]) VALUES ('a')",
+        'SELECT "count"(*) FROM "public"."users" /* all of them */ WHERE "a" = "b"',
+        "SELECT 'pg_sleep(10)', 'a /* b */ c'",
+    ],
+)
+def test_ordinary_quoted_names_and_comments_are_accepted(sql: str, sql_backend: str) -> None:
+    assert is_safe_sql(sql)

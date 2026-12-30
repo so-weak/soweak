@@ -243,6 +243,39 @@ def _references(value: str) -> list[list[_Form]]:
     return references
 
 
+#: Words that fields are named with. As a key they describe the value, and
+#: untrusted text is full of them.
+_FIELD_WORDS = frozenset(
+    "account address addresses amount bcc body cc channel contact contacts content country "
+    "data date description display domain e email emails first from full host href id ids "
+    "kind label last link mail message mobile name names number path phone port primary "
+    "recipient recipients reply subject target text title to type uri url urls user username "
+    "value values".split()  # noqa: SIM905 - easier to read
+)
+_WORDS_IN_NAME = re.compile(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+|[^\W\d_a-zA-Z]+")
+
+
+def _is_field_name(key: Any) -> bool:
+    if not isinstance(key, str) or len(key) > 50 or not re.fullmatch(r"[A-Za-z_\-]+", key):
+        return False
+    words = _WORDS_IN_NAME.findall(key)
+    return bool(words) and all(word.lower() in _FIELD_WORDS for word in words)
+
+
+def _fields_of(item: Any) -> dict[str, Any]:
+    """The fields of a model, a dataclass or another plain object."""
+    if isinstance(item, type):
+        return {}
+    fields = dict(getattr(item, "__dict__", None) or {})
+    for cls in type(item).__mro__:
+        slots = cls.__dict__.get("__slots__", ())
+        for name in (slots,) if isinstance(slots, str) else tuple(slots):
+            if not name.startswith("_") and hasattr(item, name):
+                fields[name] = getattr(item, name)
+    extra = getattr(item, "__pydantic_extra__", None)
+    return {**fields, **extra} if isinstance(extra, dict) else fields
+
+
 def _leaves(value: Any) -> Iterator[str | None]:
     """Every value inside ``value`` as text; ``None`` for what can't be looked into."""
     pending, seen, count = [value], set(), 0
@@ -251,7 +284,11 @@ def _leaves(value: Any) -> Iterator[str | None]:
         if isinstance(item, (Mapping, list, tuple, set, frozenset)):
             if id(item) not in seen:
                 seen.add(id(item))
-                pending += [*item.keys(), *item.values()] if isinstance(item, Mapping) else item
+                if isinstance(item, Mapping):
+                    pending += [key for key in item if not _is_field_name(key)]
+                    pending += item.values()
+                else:
+                    pending += item
             continue
         if item is None or isinstance(item, bool) or id(item) in seen:
             continue
@@ -266,12 +303,13 @@ def _leaves(value: Any) -> Iterator[str | None]:
             item = int(item)
         try:
             yield str(item)
+            fields = _fields_of(item)
         except Exception:
             yield None
             return
-        if fields := getattr(item, "__dict__", None):  # a model or dataclass
+        if fields:
             seen.add(id(item))
-            pending.append(dict(fields))
+            pending += fields.values()  # their names are code, not data
 
 
 def _find_arguments(arguments: Any, names: tuple[str, ...]) -> Iterator[tuple[str, Any]]:
@@ -291,8 +329,16 @@ def _find_arguments(arguments: Any, names: tuple[str, ...]) -> Iterator[tuple[st
                 if name in item:
                     yield name, item[name]
             pending += item.values()
-        elif isinstance(item, (list, tuple)):
+        elif isinstance(item, (list, tuple, set, frozenset)):
             pending += item
+        elif not isinstance(item, (str, bytes, int, float, type(None))):
+            try:
+                fields = _fields_of(item)
+            except Exception:
+                yield names[0], item  # it can't be looked into, which refuses it
+                continue
+            if fields:
+                pending.append(fields)
 
 
 # ---------------------------------------------------------------------------

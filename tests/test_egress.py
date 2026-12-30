@@ -433,6 +433,41 @@ def test_images_only_cannot_be_talked_out_of_seeing_an_image(text):
     guard(text, images_only=True)
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        f'<style>@import "{EVIL}";</style>',
+        f"<style>/* don't */ @import '{EVIL}';</style>",
+        f'<style media="all">@import "{EVIL}',
+        '<style>@import "//evil.com";</style>',
+        '<STYLE>a{background:image-set("//secret.evil.com" 1x)}</STYLE>',
+        f"<div style=\"background:image-set('{EVIL}' 1x)\">x</div>",
+        "<div style='background:image-set(&quot;//evil.com&quot; 1x)'>x</div>",
+        f"![x](/ok){{style=\"background:image-set('{EVIL}' 1x)\"}}",
+        f'<html manifest="{EVIL}">',
+        '<iframe srcdoc="&lt;img src=//evil.com/x&gt;"></iframe>',
+        '<iframe srcdoc="&lt;img src=&amp;#47;&amp;#47;evil.com&gt;"></iframe>',
+    ],
+)
+@pytest.mark.parametrize("images_only", [False, True])
+def test_css_and_embedded_documents_are_searched(text, images_only):
+    assert signals(text, images_only=images_only)
+    assert "evil.com" not in guard(text, images_only=images_only)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '<style>a { font-family: "Open Sans", \'Arial\'; content: "" }</style>',
+        "<style>@import 'theme.css'; @import \"https://docs.example.com/a.css\";</style>",
+        "<p style=\"font-family: 'Open Sans'; color: red\">x</p>",
+    ],
+)
+@pytest.mark.parametrize("images_only", [False, True])
+def test_harmless_css_is_untouched(text, images_only):
+    assert guard(text, images_only=images_only) == text
+
+
 def test_removal_cannot_assemble_a_new_link():
     # Deleting the inner image would leave "[a](//evil.com/2)".
     text = "[a]![x](https://evil.com/1)(//evil.com/2)"

@@ -610,14 +610,29 @@ PROMPT_INJECTION_PACK = PatternPack(
 # These patterns detect secrets / PII *being submitted* to the LLM. They're
 # the input-side half of LLM02; the output-side scan ships in v3.1.
 
-# Values that stand in for a secret in examples, templates and code.
+# Values that stand in for a secret in examples and templates. They have to match
+# as a whole, and words may not contain digits: "secret-token" is a placeholder,
+# "secret-Xy12345" is somebody's password.
 _PLACEHOLDER = re.compile(
-    r"your[\W_].*|.*[\W_]here|change[\W_]?(?:me|this|it).*|[x*.#_\-\u2022]+"
-    r"|[$<{%].*|(?:/|~/|\./|[a-z]:\\|https?://).*"  # variables, templates, paths
+    r"your(?:[\W_]+[a-z]+)+[\W_]*|(?:[a-z]+[\W_]+)+here[\W_]*"
+    r"|change[\W_]?(?:me|this|it)(?:123)?(?:[\W_]+[a-z]+)*[\W_]*|[x*.#_\-\u2022]+"
+    # ${VAR}, $VAR, {{ var }}, {var}, %(var)s, %VAR%, <your key>
+    r"|\$\{[^{}]*\}|\$(?-i:[A-Z][A-Z0-9_]*|[a-z_]+)|\$?\{\{[^{}]*\}\}|\{[\w.\s]*\}"
+    r"|%\(\w+\)s|%\w+%|<[^<>]*>"
+    # paths and addresses
+    r"|(?-i:(?:~|\.{0,2})(?:/[a-z0-9_.\-]+){2,}/?)|[a-z]:\\.*|https?://[^@]*"
     r"|(?:pass(?:word|wd|phrase)?|pwd|secret|token|string|example|placeholder|redacted"
-    r"|undefined|required|optional)(?:\b.*)?"
-    r"|(?:enter|forgot|invalid|please|choose|confirm|new|reset|missing)\s.*"  # UI labels
-    r"|[a-z_]\w*(?:\.[a-z_]\w*)*[(\[].*|[a-z_]\w*(?:\.[a-z_]\w*)+",  # calls, attributes
+    r"|undefined|required|optional)(?:[\W_]+[a-z]+)*[\W_]*"
+    # labels on a form
+    r"|(?:enter|forgot|invalid|please|choose|confirm|new|reset|missing)"
+    r"(?:\s+(?:[a-z']+|\d+)[.,:!?]*)+",
+    re.IGNORECASE | re.DOTALL,
+)
+#: Without quotes it may also be code: a call, an attribute, a shell command.
+_CODE = re.compile(
+    r"[a-z_]\w*(?:\.[a-z_]\w*)*[(\[].*|\$\(.*|[$<{%].*[}>%;,)]"
+    # At most one number in each part; "MTk4NjIy.Cl2FMQ.Zn..." is a token.
+    r"|[a-z_]+(?:\d{1,3}[a-z_]*)?(?:\.[a-z_]+(?:\d{1,3}[a-z_]*)?)+[;,)]*",
     re.IGNORECASE | re.DOTALL,
 )
 
@@ -625,8 +640,8 @@ _PLACEHOLDER = re.compile(
 def _assigns_real_secret(text: str) -> bool:
     value = re.split(r"=>|:=|[:=]", text, maxsplit=1)[1].strip()
     if value[:1] in ("'", '"'):
-        value = value[1:-1]
-    return _PLACEHOLDER.fullmatch(value) is None
+        return _PLACEHOLDER.fullmatch(value[1:-1]) is None
+    return _PLACEHOLDER.fullmatch(value) is None and _CODE.fullmatch(value) is None
 
 
 def _has_real_password(url: str) -> bool:

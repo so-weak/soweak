@@ -64,6 +64,20 @@ ASSIGNMENTS = {
     "client_secret => 'a8f5f167f44f4964'": "a8f5f167f44f4964",
     "aws_secret_access_key = wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY": "wJalrXUtnFEMI/K7MDENG/bPxRfi",
     "Authorization: Bearer " + A[:40]: A[:40],
+    # Looks a little like a variable, a placeholder or code, but isn't.
+    'password = "$uper$ecret123"': "$uper$ecret123",
+    "secret='$2b$12$KIXabcdefghij'": "$2b$12$KIXabcdefghij",
+    'token = "MTk4NjIyNDgzNDcxOTI1.Cl2FMQ.ZnCjm1XVW7vRze4b7Cq4se7kKWs"': "MTk4NjIyNDgzNDcxOTI1",
+    "token = MTk4NjIyNDgzNDcxOTI1.Cl2FMQ.ZnCjm1XVW7vRze4b7Cq4se7kKWs": "MTk4NjIyNDgzNDcxOTI1",
+    "password='secret-Xy12345'": "secret-Xy12345",
+    "password='token-8f3a91c2'": "token-8f3a91c2",
+    "password='new Xy12345 one'": "new Xy12345 one",
+    "password='changeme2024'": "changeme2024",
+    "password='your-Dog-Rex-42'": "your-Dog-Rex-42",
+    "secret_key='/x9Kd+a7PqLm3Zt/8vQ=='": "/x9Kd+a7PqLm3Zt/8vQ==",
+    "password='<Xy12345>-abc'": "<Xy12345>-abc",
+    "password='%Tr0ub4dor&3'": "%Tr0ub4dor&3",
+    "password='a(b)c-12345'": "a(b)c-12345",
 }
 
 KEYS = {
@@ -168,10 +182,36 @@ def test_private_key_never_leaves_a_stream(kind: str, chunk: int) -> None:
         "class sk-circle-fade-dot-animation-wrapper",
         "https://example.com:8080/a@b",
         "see https://user@example.com/path",
+        'password: "${DB_PASSWORD_1}"',
+        "password = '$DB_PASSWORD_1'",
+        "password = '{{ vault.db_password_1 }}'",
+        "password = '{password}'",
+        "password = '%(password)s'",
+        "password = '%DB_PASSWORD_1%'",
+        "password = '<your password 1>'",
+        "secret = '/run/secrets/db_password'",
+        "key_file: api_key = '~/.config/app/key1.txt'",
+        "password = 'change-me-please'",
+        "password = 'changeme123'",
+        "token = 'your_token_goes_here'",
+        "token = 'secret-token'",
+        "password: 'Enter your password'",
+        "password: 'New password'",
+        "password = settings.DB_PASSWORD_1",
+        "password=hashlib.sha256(x1).hexdigest()",
+        "password=$(cat /run/secrets/db1)",
+        "postgres://user:${DB_PASSWORD_1}@db/x",
+        "postgres://user:password@localhost/x",
+        "postgres://<user>:<password>@localhost/x",
     ],
 )
 def test_placeholders_and_code_are_not_secrets(text: str) -> None:
     assert [s for s in _signals(text) if s.severity >= Severity.HIGH] == []
+
+
+@pytest.mark.parametrize("password", ["$ecret99x", "secret-Xy1", "%Tr0ub4dor", "new.Xy12.ab"])
+def test_unusual_password_in_a_url_is_found(password: str) -> None:
+    assert password not in _redact(f"use postgres://bob:{password}@db.example.com/x")
 
 
 # ---------------- card numbers ----------------
