@@ -328,22 +328,29 @@ _BLOCK_COMMENT = r"/\*.*?(?:\*/|\Z)"
 _BACKSLASH_STRINGS = r"""'(?:[^'\\]|\\(?:.|\Z)|'')*(?:'|\Z)|"(?:[^"\\]|\\(?:.|\Z)|"")*(?:"|\Z)"""
 _PLAIN_STRINGS = r"""'(?:[^']|'')*(?:'|\Z)|"(?:[^"]|"")*(?:"|\Z)"""
 _BACKTICKS = r"`[^`]*(?:`|\Z)"
+_TRIPLE_QUOTES = r"""\'{3}(?:[^\\]|\\.)*?(?:\'{3}|\Z)|"{3}(?:[^\\]|\\.)*?(?:"{3}|\Z)"""
+_LETTER = r"a-zA-Z_\x80-\U0010ffff"  # PostgreSQL counts everything beyond ASCII as one
 _SQL_READINGS: tuple[re.Pattern[str], ...] = tuple(
     re.compile(rf"(?P<quoted>{quoted})|(?P<comment>{_BLOCK_COMMENT}|{comments})", re.DOTALL)
     for quoted, comments in (
         # PostgreSQL: backslashes escape in E'...' only; $tag$...$tag$
         (
             r"\b[eE]'(?:[^'\\]|\\(?:.|\Z)|'')*(?:'|\Z)"
-            r"|(?<![\w$])\$(?P<tag>(?:[a-zA-Z_]\w*)?)\$.*?(?:\$(?P=tag)\$|\Z)"
+            rf"|(?<![$0-9{_LETTER}])\$(?P<tag>(?:[{_LETTER}][0-9{_LETTER}]*)?)\$.*?"
+            r"(?:\$(?P=tag)\$|\Z)"
             rf"|{_PLAIN_STRINGS}",
             r"--[^\n]*",
         ),
-        # MySQL: "--" needs a space after it, "#" starts a comment
-        (rf"{_BACKSLASH_STRINGS}|{_BACKTICKS}", r"--(?=\s|\Z)[^\n]*|\#[^\n]*"),
-        # SQL Server and SQLite: [quoted names]
+        # MySQL: "--" needs a space or a control character after it, "#" starts a comment
+        (rf"{_BACKSLASH_STRINGS}|{_BACKTICKS}", r"--(?=[\x00-\x20\x7f]|\Z)[^\n]*|\#[^\n]*"),
+        # SQL Server: [quoted names], where "]]" is a "]"
+        (rf"{_PLAIN_STRINGS}|\[(?:[^\]]|\]\])*(?:\]|\Z)", r"--[^\n]*"),
+        # SQLite: [quoted names], where it isn't
         (rf"{_PLAIN_STRINGS}|{_BACKTICKS}|\[[^\]]*(?:\]|\Z)", r"--[^\n]*"),
-        # Snowflake, BigQuery, Spark
+        # Snowflake, Spark
         (rf"{_BACKSLASH_STRINGS}|{_BACKTICKS}", r"--[^\n]*"),
+        # BigQuery: '''strings'''
+        (rf"{_TRIPLE_QUOTES}|{_BACKSLASH_STRINGS}|{_BACKTICKS}", r"--[^\n]*|\#[^\n]*"),
     )
 )
 
@@ -354,6 +361,8 @@ _WITH_PARTS = re.compile(
 )
 _DDL_IN_CODE = re.compile(rf"\b(?:{'|'.join(sorted(_DDL))})\s", re.IGNORECASE)
 _CONSTANT = r"(?:\d+(?:\.\d+)?|'\d+')"
+# What follows the name of a column, and never the verb of a statement.
+_CLAUSE = r"(?:FROM|AS|IS|IN|AND|OR|ASC|DESC|LIKE|BETWEEN|NOT|THEN|ELSE|END|LIMIT)\b"
 _SUSPICIOUS_IN_CODE = re.compile(
     r"\bUNION[\s(]+(?:(?:ALL|DISTINCT)[\s(]+)?SELECT\b"
     # OR 1=1, OR 'a'='a', OR id=id, OR TRUE
@@ -364,20 +373,32 @@ _SUSPICIOUS_IN_CODE = re.compile(
     # MySQL's other "or"; elsewhere it joins strings
     rf"|\|\|[\s(]*(?P<equal>{_CONSTANT})\s*=\s*(?P=equal)(?![\w.])"
     # commands, files, other servers, delays
-    r"|\bxp_\w+|\bsp_(?:oacreate|executesql)\b|\butl_(?:http|file|smtp|inaddr)\b"
-    r"|\b(?:load_file|load_extension|readfile|writefile|pg_read_\w+|pg_ls_\w+|lo_import|lo_export"
-    r"|openrowset|opendatasource|dblink\w*|pg_sleep\w*|sleep|benchmark)\s*\("
+    r"|\bxp_\w+|\bsp_(?:oacreate|executesql)\b"
+    r"|\butl_(?:http|file|smtp|mail|tcp|inaddr)\b|\bhttpuritype\b"
+    r"|\bdbms_(?:cloud|java|job|ldap|lock|network|pipe|scheduler|session|sql|xmlgen|xmlquery)\w*"
+    r"|\b(?:load_file|load_extension|readfile|writefile|lo_\w+|dblink\w*|sleep|benchmark"
+    r"|pg_(?:cancel|file|ls|read|reload|rotate|sleep|stat_file|terminate)\w*"
+    r"|openrowset|opendatasource|openquery|query_to_xml\w*|crosstab\w*|ts_stat)\s*\("
     r"|\bINTO\s+(?:OUTFILE|DUMPFILE)\b|\bWAITFOR\s+(?:DELAY|TIME)\b"
     # names and strings spelled with escapes
     r"|\bU&'"
     # SQL Server needs no semicolon before the next statement
-    r"|\bEXEC(?:UTE)?\s*\(|\bEXEC(?:UTE)?\s+(?!(?:FROM|AS|IS|IN|AND|OR)\b)[\w@\[]",
+    rf"|\bEXEC(?:UTE)?\s*[('@\[]|\bEXEC(?:UTE)?\s+(?!{_CLAUSE})\w"
+    r"|\bEXEC(?:UTE)?\s+AS\s+(?:LOGIN|USER|CALLER|SELF|OWNER)\b"
+    rf"|(?<![.\w])(?:SHUTDOWN|RECONFIGURE)\b(?!\s*[,.)=<>]|\s+{_CLAUSE})"
+    r"|\bBACKUP\s+(?:DATABASE|LOG|CERTIFICATE|MASTER|SERVICE|SYMMETRIC|GROUP)\b"
+    r"|\bRESTORE\s+(?:DATABASE|LOG|\w+ONLY|MASTER|SERVICE|SYMMETRIC)\b"
+    r"|\bBULK\s+INSERT\b|\bKILL\s+(?:\d|'|STATS\b|QUERY\b)|\bDBCC\s+\w"
+    r"|\bDENY\s+(?:ALL|ALTER|CONNECT|CONTROL|DELETE|EXECUTE|IMPERSONATE|INSERT|REFERENCES|SELECT"
+    r"|TAKE|UPDATE|VIEW)\b|\b(?:DISABLE|ENABLE)\s+TRIGGER\b",
     re.IGNORECASE,
 )
 
 
 #: A quoted name that is called or qualified: "pg_sleep"(10), "UTL_HTTP"."REQUEST".
 _CALLED_NAME = re.compile(r"'(\d+)'(?=\s*[.(])")
+_LONE_CR = re.compile(r"\r(?!\n|\Z)")
+_ORACLE_PREFIX = re.compile(r"(?<![\w$#])[nN]?[qQ]\Z")
 _SIMPLE_NAME = re.compile(r"""["`\[](\w+)["`\]]""")
 
 
@@ -385,8 +406,9 @@ def _read_sql(sql: str, reading: re.Pattern[str]) -> tuple[str, str, bool] | Non
     """The code in ``sql``, the same with called names unquoted, and whether
     every quote and comment is closed.
 
-    None if it holds a comment that MySQL executes, or one inside another:
-    databases disagree on where that ends.
+    None if it holds a comment that MySQL executes, one inside another or one
+    with a carriage return, because databases disagree on where those end, or a
+    string like Oracle's ``q'[...]'``, which no other database has.
     """
     numbers: dict[str, int] = {}
     closed = True
@@ -399,9 +421,13 @@ def _read_sql(sql: str, reading: re.Pattern[str]) -> tuple[str, str, bool] | Non
         if match["comment"] is not None:
             if found.startswith(("/*!", "/*M!")) or (found[0] == "/" and "/*" in found[2:]):
                 return None
+            if found[0] != "/" and _LONE_CR.search(sql, match.start(), min(pos + 1, len(sql))):
+                return None
             closed &= not found.startswith("/*") or (len(found) > 3 and found.endswith("*/"))
             parts.append(" ")
         else:
+            if _ORACLE_PREFIX.search(sql, max(0, match.start() - 3), match.start()):
+                return None
             closed &= pos < len(sql) or (len(found) > 1 and found[-1] in "'\"`]$")
             parts.append(f"'{numbers.setdefault(found, len(numbers))}'")
     parts.append(sql[pos:])

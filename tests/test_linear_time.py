@@ -194,6 +194,16 @@ def test_sanitize_html_is_linear(shape, installed: bool, monkeypatch) -> None:
         ("SELECT 1 OR", "("),
         ("SELECT 1 ", "OR a"),
         ("WITH x AS ", "("),
+        ("SELECT ", "''' "),
+        ("SELECT ", '"""\\'),
+        ("SELECT ", "$\u044f"),
+        ("SELECT ", "$\u044f$"),
+        ("SELECT ", "[a]]"),
+        ("SELECT ", "--\r\n"),
+        ("SELECT ", "-- \n#"),
+        ("SELECT ", "nq"),
+        ("SELECT ", "SHUTDOWN "),
+        ("SELECT ", "EXEC "),
     ],
 )
 def test_is_safe_sql_is_linear(shape, installed: bool, monkeypatch) -> None:
