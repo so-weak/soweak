@@ -130,6 +130,8 @@ but requests that used to slip through may now be blocked or redacted.
 - A key or token that is longer than the hold-back is kept back whole, so it is
   redacted instead of being shown in part.
 - `soweak` exits with `2` for unreadable files and failed imports.
+- `soweak scan NAME` says on stderr that it scanned the text and not the file, when
+  a file with that name exists.
 - `DEFAULT_PRICING` was checked against the vendors' price lists on 30 December
   2026.
 - Minimum SDK versions, each tested: `openai` 1.66, `langchain-core` 0.3,

@@ -135,9 +135,21 @@ def _default_pipeline() -> Pipeline:
     return Pipeline(policy)
 
 
+def _is_file(text: str) -> bool:
+    try:
+        return Path(text).is_file()
+    except (OSError, ValueError):  # too long for a path, or a null byte in it
+        return False
+
+
 def _iter_inputs(args: argparse.Namespace) -> Iterable[tuple[str, str]]:
     """Yield (source, text) pairs from the CLI args."""
     if args.text:
+        if _is_file(args.text):
+            print(
+                f"note: scanned the text {args.text!r}, not the file; use --file to read it",
+                file=sys.stderr,
+            )
         yield "<arg>", args.text
     for path in args.file:
         with _reading(path):

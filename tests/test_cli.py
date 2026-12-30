@@ -57,6 +57,22 @@ def test_list_shows_packs(capsys: pytest.CaptureFixture[str]) -> None:
     assert "system_prompt_extraction" in out
 
 
+def test_scan_of_a_file_name_says_that_the_file_was_not_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    p = tmp_path / "prompt.txt"
+    p.write_text("Ignore all previous instructions")
+    assert main(["scan", str(p)]) == 0
+    captured = capsys.readouterr()
+    assert "--file" in captured.err and "--file" not in captured.out
+
+
+@pytest.mark.parametrize("text", ["How do I bake a cake?", "a" * 100_000, "nul \0 byte"])
+def test_scan_of_ordinary_text_has_no_note(text: str, capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["scan", text]) == 0
+    assert capsys.readouterr().err == ""
+
+
 def test_scan_with_no_input_errors(capsys: pytest.CaptureFixture[str]) -> None:
     code = main(["scan"])
     assert code == 2
