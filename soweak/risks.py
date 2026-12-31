@@ -125,8 +125,8 @@ _ALL = (
         "Planted examples in training or reference data change how a model behaves.",
         _YOURS,
         "soweak.audit_tools.run_canaries ProvenanceDetector",
-        "`soweak audit canaries` shows whether answers to your test prompts changed between two "
-        "models. A hidden trigger stays hidden.",
+        "`soweak audit canaries` runs your test prompts and checks the answers for texts that you "
+        "expect or forbid. A hidden trigger stays hidden.",
         "Control who can write to training data and document stores, and test a model before you "
         "switch to it.",
     ),

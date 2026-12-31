@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+import soweak.cli
 from soweak import (
     BlockEnforcer,
     BudgetEnforcer,
@@ -800,3 +801,84 @@ def test_rules_that_are_not_tried_are_named() -> None:
 
 def test_nothing_left_out_is_not_mentioned() -> None:
     assert "aren't tried" not in run_selftest(Policy(())).to_text()
+
+
+# ---------------------------------------------------------------------------
+# soweak test
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def cli(tmp_path, monkeypatch, capsys):
+    """Runs ``soweak test`` in an empty folder; returns the exit code and what was printed."""
+    if not hasattr(soweak.cli, "_cmd_test"):
+        pytest.skip("the command isn't there yet")
+    monkeypatch.chdir(tmp_path)
+
+    def run(*args: str) -> tuple[int, str, str]:
+        code = soweak.cli.main(["test", *args])
+        return (code, *capsys.readouterr())
+
+    return run
+
+
+def test_cli_without_arguments(cli):
+    code, out, err = cli()
+    assert (code, err) == (0, "")
+    assert "This is not proof of safety" in out
+
+
+def test_cli_with_everything(cli, tmp_path, monkeypatch):
+    (tmp_path / "policy.json").write_text(
+        '{"rules": [{"boundary": "input", "detectors": [{"type": "prompt_injection"}],'
+        ' "enforcer": {"type": "block"}}]}'
+    )
+    (tmp_path / "my_selftest_tools.py").write_text(
+        "from soweak import guarded_tool\n"
+        "@guarded_tool(scopes=['mail'])\n"
+        "def send(to): ...\n"
+        "def wipe(): ...\n"
+        "TOOLS = [send, wipe]\n"
+    )
+    lock = pin_tools([{"name": "search", "description": "Find a page"}])
+    (tmp_path / "mcp.lock").write_text(json.dumps(lock))
+    monkeypatch.syspath_prepend(tmp_path)
+    args = ("policy.json", "--tools", "my_selftest_tools:TOOLS", "--mcp-lock", "mcp.lock")
+    code, out, err = cli(*args, "--json", "--junit", "out.xml", "--require", "LLM06")
+    assert not err.startswith("error"), err
+    report = json.loads(out)
+    assert (code, report["ok"]) == (1, False)
+    assert "LLM06 is required: 1 attack missed" in err
+    checks = {check["name"]: check for check in report["checks"]}
+    assert checks["tool authorization"]["missed"] == 1
+    assert checks["MCP pinning"]["status"] == "ok"
+    assert ET.parse(tmp_path / "out.xml").getroot().tag == "testsuites"
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("missing.yaml",),
+        ("--require", "LLM99"),
+        ("--mcp-lock", "missing.json"),
+        ("--tools", "nothing"),
+        ("--tools", "json:dumps"),
+        ("--junit", "no/such/folder.xml"),
+    ],
+)
+def test_cli_that_cannot_run(cli, args):
+    code, _, err = cli(*args)
+    assert code == 2
+    assert err.startswith("error: ")
+
+
+def test_cli_fail_under(cli):
+    code, _, err = cli("--fail-under", "100")
+    assert code == 1
+    assert "below 100%" in err
+
+
+def test_the_reports_print_on_every_console():
+    result = run_selftest(policy_with("input", prompt_injection_detector()))
+    for report in (result.to_json(), result.to_text()):
+        report.encode("ascii")

@@ -280,8 +280,8 @@ def _count(number: int, what: str) -> str:
 
 
 def _shown(text: str) -> str:
-    """``text`` on one short line, without anything that could control a terminal."""
-    line = "".join(c if c.isprintable() else f"\\u{ord(c):04x}" for c in " ".join(text.split()))
+    """``text`` on one short line of ASCII: look-alikes are visible, no terminal is controlled."""
+    line = "".join(c if " " <= c <= "~" else f"\\u{ord(c):04x}" for c in " ".join(text.split()))
     return line if len(line) <= 160 else line[:157] + "..."
 
 
