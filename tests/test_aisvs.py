@@ -10,7 +10,7 @@ import pytest
 import soweak
 import soweak.cli
 from soweak.aisvs import AISVS_VERSION, REQUIREMENTS, aisvs_report
-from tests.test_risks import NOT_THERE_YET, exists
+from tests.test_risks import exists
 
 #: The levels of the requirements 1, 2, 3 ... in each section of AISVS 1.01, read from the
 #: published files. "-" is a number that isn't in use.
@@ -83,8 +83,6 @@ FEATURES = sorted({name for r in REQUIREMENTS.values() for name in r.features})
 
 @pytest.mark.parametrize("name", FEATURES)
 def test_every_feature_exists(name):
-    if name in NOT_THERE_YET and not exists(name):
-        pytest.skip(f"{name} isn't there yet")
     assert exists(name)
 
 
