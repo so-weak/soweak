@@ -11,8 +11,8 @@ language model (LLM), and blocks, cleans or logs it by rules that you write.**
 A model can't tell your instructions from text that it was only given to read. So
 a user, a web page or an e-mail can make it drop its rules, give away data, or call
 a tool that it shouldn't. soweak sits between your app and the model and checks the
-places where that does damage. It runs inside your app, makes no network calls of its
-own, and needs no other packages.
+places where that does damage. It runs inside your app, needs no other packages, and
+sends nothing anywhere by itself.
 
 ## See it work
 
@@ -96,12 +96,16 @@ knows what common attacks or secrets look like, and misses others.
 | The same, with a machine-learning model | `MLClassifierDetector` | finds | [Classifiers](https://github.com/so-weak/soweak/blob/main/docs/classifiers.md) |
 | Keys and personal data, in and out | `input_dlp_detector`, `output_dlp_detector` | finds | [Getting started](https://github.com/so-weak/soweak/blob/main/docs/getting-started.md) |
 | What an agent may do | `guarded_tool`, `FlowDetector` | holds | [Tools and agents](https://github.com/so-weak/soweak/blob/main/docs/tools-and-agents.md) |
+| Your data and money from a tool call that goes too far | `ToolRule`, `StepLimit`, `KillSwitch` | holds | [Limits for agents](https://github.com/so-weak/soweak/blob/main/docs/agent-limits.md) |
+| Your network from a URL that the model chose | `SafeFetcher` | holds | [Fetching URLs](https://github.com/so-weak/soweak/blob/main/docs/fetching-urls.md) |
+| An agent's memory, and messages between agents | `MemoryGuard`, `MessageSigner` | holds | [Memory and messages](https://github.com/so-weak/soweak/blob/main/docs/memory-and-messages.md) |
 | Users from links and images that leak data | `link_guard_enforcer` | holds | [Links](https://github.com/so-weak/soweak/blob/main/docs/links.md) |
 | An agent from the MCP servers it uses | `McpGuard` | both | [MCP servers](https://github.com/so-weak/soweak/blob/main/docs/mcp.md) |
 | Your bill | `TokenBudget`, `CostBudget`, `RateLimitEnforcer` | holds | [Budgets](https://github.com/so-weak/soweak/blob/main/docs/budgets.md) |
 | Retrieved documents; HTML and SQL in replies | `TenantIsolationDetector`, `sanitize_html`, `is_safe_sql` | both | [Retrieval and output](https://github.com/so-weak/soweak/blob/main/docs/retrieval-and-output.md) |
 | The record of what happened | `JsonLinesAuditLog` | | [Audit log](https://github.com/so-weak/soweak/blob/main/docs/audit-log.md) |
-| A release, in CI | `soweak redteam`, `soweak audit` | | [Command line](https://github.com/so-weak/soweak/blob/main/docs/command-line.md) |
+| A repository: agent instructions, MCP configs, packages | `soweak audit project` | both | [Project scan](https://github.com/so-weak/soweak/blob/main/docs/project-scan.md) |
+| A release, in CI | `soweak test`, `soweak audit` | | [Command line](https://github.com/so-weak/soweak/blob/main/docs/command-line.md) |
 
 Rules can also live in a [YAML or JSON file](https://github.com/so-weak/soweak/blob/main/docs/policy-files.md).
 All guides: [`docs/`](https://github.com/so-weak/soweak/blob/main/docs/README.md).
@@ -129,7 +133,15 @@ tune the patterns:
 
 **Most attacks get past the patterns.** They are a cheap first filter that rarely
 stops a harmless prompt. What protects you when they miss is the "holds" rows above.
-[More numbers](https://github.com/so-weak/soweak/blob/main/docs/detection-results.md).
+On [AgentDojo](https://github.com/ethz-spylab/agentdojo), with an agent that obeys every
+hidden instruction:
+
+| | Without soweak | With data-flow rules |
+| --- | --- | --- |
+| Attacks that worked | 615 of 629 | 117 of 629 |
+| Normal tasks solved, with nobody there to approve a call | 96 of 97 | 54 of 97 |
+
+[More numbers](https://github.com/so-weak/soweak/blob/main/docs/detection-results.md), and what they don't show.
 
 ## What it does not do
 
@@ -142,7 +154,7 @@ The [threat model](https://github.com/so-weak/soweak/blob/main/THREAT_MODEL.md) 
 
 ## More
 
-- [OWASP coverage](https://github.com/so-weak/soweak/blob/main/docs/owasp-coverage.md): each risk of the LLM Top 10, and what soweak has for it.
+- [OWASP coverage](https://github.com/so-weak/soweak/blob/main/docs/owasp-coverage.md): each risk of the LLM, Agentic and MCP Top 10, what soweak has for it, and what is left for you.
 - [Extending](https://github.com/so-weak/soweak/blob/main/docs/extending.md): your own detectors and enforcers.
 - [Migration guide](https://github.com/so-weak/soweak/blob/main/MIGRATION.md) and [changelog](https://github.com/so-weak/soweak/blob/main/CHANGELOG.md). What you import from `soweak` breaks only in major versions. Patterns change in minor versions, so what they match can change too.
 - [Contributing](https://github.com/so-weak/soweak/blob/main/CONTRIBUTING.md). Report vulnerabilities as described in [`SECURITY.md`](https://github.com/so-weak/soweak/blob/main/SECURITY.md), not as public issues.

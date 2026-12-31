@@ -4,6 +4,52 @@ All notable changes to soweak are documented here. The project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [3.13.0] — 2026-12-31
+
+soweak now covers agents and MCP too: the OWASP Agentic Top 10 and MCP Top 10,
+next to the LLM Top 10. [`docs/owasp-coverage.md`](docs/owasp-coverage.md) says
+for each of the 30 risks what soweak does and what is left for you. Still no
+required dependency. Two checks are stricter: see [`MIGRATION.md`](MIGRATION.md).
+
+### Added
+
+- **Limits for agents.** `ToolRule` says what a tool may be called with ("refund
+  at most 100 dollars") and how often. `StepLimit` ends a run that loops or that
+  starts agents without end. `KillSwitch` stops one agent, one tenant or
+  everything, across processes. `pipeline_tool` puts the rules on a function
+  that no adapter sees. In policy files: `tool_rules`, `step_limit`,
+  `kill_switch`. ([guide](docs/agent-limits.md))
+- **`soweak.fetch.SafeFetcher`** opens URLs that a model chose, on public
+  addresses only: no cloud metadata, no localhost, no DNS rebinding, every
+  redirect checked. ([guide](docs/fetching-urls.md))
+- **`MemoryGuard`** signs what an agent remembers, and leaves out changed,
+  foreign, expired or less trusted entries on read. `MessageSigner` and
+  `MessageVerifier` do the same for messages between agents, and refuse replays.
+  ([guide](docs/memory-and-messages.md))
+- **`soweak audit project`** checks a repository before a coding agent opens it:
+  hidden or hostile instructions in `AGENTS.md`, rules and skills, and MCP
+  configs with secrets in them, unknown servers or no fixed version.
+  **`soweak audit packages`** finds dependencies that look like another package
+  or, with `--online`, that don't exist. ([guide](docs/project-scan.md))
+- **`soweak test`** attacks your own policy, tools and MCP lock, offline, and
+  reports by risk what was caught, missed and wrongly blocked, also as JUnit XML.
+  **`soweak aisvs`** prints what soweak has for each requirement of the OWASP
+  AISVS 1.01. `soweak.risks` has the 30 risks as data.
+- **Benchmarks for attacks hidden in tool results** (InjecAgent, AgentDojo), and
+  examples for garak, PyRIT and promptfoo. They are in the repository, not in
+  the package. With an agent that obeys every hidden instruction, the data-flow
+  rules cut the attacks that work on AgentDojo from 615 to 117 of 629; the
+  patterns stop none. ([results](docs/detection-results.md))
+- `output_shell_detector` finds shells opened through `/dev/tcp`.
+
+### Changed
+
+- **`TenantIsolationDetector` reports a tenant's document when the request has no
+  tenant.** It used to check nothing then.
+- **`soweak redteam` sends real documents and tool arguments** for probes at
+  those boundaries. Rules that read them, such as `IndirectInjectionDetector`,
+  were never tried, so rates can change.
+
 ## [3.12.1] — 2026-12-31
 
 New documentation and a faster import. Nothing you call has changed.

@@ -2,6 +2,18 @@
 
 Per-version notes for everyone upgrading inside the v3.x line.
 
+## To v3.13
+
+Nothing was removed and no signature changed. Two checks are stricter:
+
+- **`TenantIsolationDetector` without a tenant.** If the `Context` has no
+  `tenant_id` but a document has one, the document is reported as `HIGH`, so a
+  `BlockEnforcer()` refuses it. Before, nothing was compared and it passed. Pass
+  `Context(tenant_id=...)`, also in jobs that run without a user.
+- **`soweak redteam`** now sends documents and tool arguments as an application
+  would. The rate of your policy can go up or down; look at it again before you
+  rely on `--fail-under`.
+
 ## To v3.12
 
 No public name was removed and no signature changed incompatibly. Several

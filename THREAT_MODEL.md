@@ -62,7 +62,8 @@ Each defense is one of three kinds. The difference matters more than the list:
   attacks. An attacker who can try repeatedly will find a wording that passes.
 - **Build-time** or **advisory**: tells you about a problem before you deploy.
 
-Categories are given as 2025 id / 2026 id.
+Categories are given as 2025 id / 2026 id. ASI is the OWASP Agentic Top 10, MCP the OWASP
+MCP Top 10; [`docs/owasp-coverage.md`](docs/owasp-coverage.md) goes through those lists.
 
 | OWASP | Defense | Kind |
 | --- | --- | --- |
@@ -74,18 +75,27 @@ Categories are given as 2025 id / 2026 id.
 | LLM06 / LLM03 Excessive agency | `@guarded_tool`: scopes, approvals, rate limits | Enforced |
 | | `FlowDetector`, `@flow_tool`: no sending once untrusted and private data meet | Enforced, for what you record in the session |
 | | the same: arguments copied from untrusted text | Heuristic: finds copies, not paraphrases |
+| | `ToolRuleDetector` (ASI02, MCP02): argument rules, calls per session | Enforced |
+| | `KillSwitch` (ASI10): a stop by an operator | Enforced at the next check; a running tool ends first |
+| | `SafeFetcher` (ASI05): internal addresses, redirects, DNS rebinding | Enforced for requests that it makes |
+| | `MessageVerifier` (ASI07, ASI03, MCP07) | Enforced for sender, recipient, content, age and replay; what the message says is not checked |
 | LLM07 / LLM08 System prompt leakage | `CanaryDetector` | Enforced for the marker itself; a paraphrased prompt passes |
 | | extraction patterns in the input | Heuristic |
 | LLM08 / LLM09 Vector and embedding | `TenantIsolationDetector` | Enforced, if the documents carry their tenant |
 | | `ProvenanceDetector` | Enforced, with `BlockEnforcer(min_severity=Severity.MEDIUM)`: its signals are `MEDIUM` |
 | | `RetrievalAnomalyDetector` | Heuristic, `MEDIUM` as well |
 | LLM10 / LLM06 Unbounded consumption | `TokenBudget`, `CostBudget`, `RateLimiter` | Enforced |
+| | `StepLimit` (ASI08) | Enforced, for runs that start with `StepLimit.enter` |
 | | `RepetitionDetector` | Heuristic |
 | LLM09 / LLM07 Misinformation | `CitationRequiredDetector`, `GroundingDetector`, `EmbeddingGroundingDetector` | Heuristic, and not a fact check |
 | LLM03 / LLM04 Supply chain | `soweak audit model`, `soweak audit deps` | Build-time |
 | | `McpGuard`, `pin_tools`: MCP tool definitions that changed | Enforced |
 | | `scan_tools`: MCP tool definitions with instructions in them | Heuristic |
-| LLM04 / LLM05 Data and model poisoning | `soweak audit canaries` | Advisory |
+| | `soweak audit project` (ASI04, MCP09): MCP servers off your list, without a version, with secrets | Build-time |
+| | the same: hostile text in `AGENTS.md`, rules and skills | Heuristic |
+| | `soweak audit packages` (MCP04): look-alike and missing packages | Build-time; by name only |
+| LLM04 / LLM05 Data and model poisoning | `MemoryGuard` (ASI06, MCP10) | Enforced for changes, owner, expiry and trust; an old entry put back only with `versions=`; the wording is a heuristic |
+| | `soweak audit canaries` | Advisory |
 
 ## Out of scope — soweak does NOT defend against
 
@@ -148,6 +158,15 @@ Categories are given as 2025 id / 2026 id.
   is a link, so there can be forms we don't know. For a chat in a browser, also
   set a `Content-Security-Policy` with `img-src` and `style-src`: the browser then
   refuses to load what the guard missed.
+* **A tool rule sees what a tool is asked**, not what it does with it. A file can
+  become a link after its path was checked.
+* **`SafeFetcher` can't tell that a public address is yours**, which is common with
+  IPv6: list those networks. A URL can still carry data out in its path or host
+  name; use `allowed_hosts`. `check_url` alone doesn't cover DNS rebinding or
+  redirects.
+* **Signed isn't true, and isn't secret.** `MemoryGuard` and `MessageVerifier`
+  prove who wrote something. A misled agent signs what it was told to, and
+  whoever holds the key can sign. Missing entries and messages aren't noticed.
 * **MCP pinning covers definitions, not behaviour.** Without a lock, `McpGuard`
   trusts the first definition it sees of each tool. The scan misses rewording,
   other languages and encoded text. Prompts, resources, sampling requests, images
@@ -177,7 +196,8 @@ Categories are given as 2025 id / 2026 id.
   word.
 * **The OWASP probe corpus in `soweak.redteam` is a smoke test, not an
   evaluation suite.** It checks that the default policy catches a small
-  set of canonical probes; passing it does *not* certify the policy.
+  set of canonical probes; passing it does *not* certify the policy. **`soweak test`
+  is a smoke test too:** its texts are few and public.
 
 ## Defense in depth
 

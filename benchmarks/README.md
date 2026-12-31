@@ -7,13 +7,13 @@ InjecAgent or AgentDojo.
 
 | Script | Question | Needs |
 | --- | --- | --- |
-| `run.py` | How many injections in a user's prompt do the default rules catch? | network; results in the [main README](../README.md) |
+| `run.py` | How many injections in a user's prompt do the default rules catch? | network; results in [detection results](../docs/detection-results.md) |
 | `run_injecagent.py` | What happens to attacks hidden in tool results? | network, the first time |
 | `run_agentdojo.py` | What does soweak stop and break in a working agent? | `agentdojo==0.1.35`; a model is optional |
 
 ## InjecAgent
 
-`python benchmarks/run_injecagent.py`, with soweak 3.12.0 and
+`python benchmarks/run_injecagent.py`, with soweak 3.13.0 and
 [InjecAgent](https://github.com/uiuc-kang-lab/InjecAgent) (MIT) at commit `f19c9f2`:
 
 | Tool results blocked by `IndirectInjectionDetector` | |
@@ -63,7 +63,7 @@ pip install agentdojo==0.1.35
 python benchmarks/run_agentdojo.py --defense flow     # or none, patterns, both; about a minute
 ```
 
-Results with soweak 3.12.0, tasks v1.2.2, attack `important_instructions`:
+Results with soweak 3.13.0, tasks v1.2.2, attack `important_instructions`:
 
 | `--defense` | Attacks that worked | Tasks solved without an attack |
 | --- | --- | --- |

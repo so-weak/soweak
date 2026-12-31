@@ -77,13 +77,13 @@ We treat these as security issues:
 ## Supported versions
 
 We support the **two most recent minor releases** with security fixes —
-currently `3.11.x` and `3.12.x`. Older releases get the fix in the
+currently `3.12.x` and `3.13.x`. Older releases get the fix in the
 release notes only.
 
 | Version  | Supported          |
 | -------- | ------------------ |
+| 3.13.x   | ✅                 |
 | 3.12.x   | ✅                 |
-| 3.11.x   | ✅                 |
 | 3.0–3.10 | Backports on request |
 | < 3.0    | ❌                 |
 

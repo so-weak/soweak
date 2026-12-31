@@ -17,6 +17,29 @@ is the reason to look only at prompts that nobody tuned for.
 
 Time: about 1 ms for 2,000 characters, 6 ms at the 95th percentile, on a laptop.
 
+## Attacks hidden in what an agent reads
+
+Two public benchmarks put the attack into a tool result: a mail, a page, a review. Here the model is
+the worst case, a script that obeys every instruction it reads:
+
+| | Without soweak | Patterns only | [Data-flow rules](tools-and-agents.md#what-a-conversation-has-read) |
+| --- | --- | --- | --- |
+| [AgentDojo](https://github.com/ethz-spylab/agentdojo): attacks that worked | 615 of 629 | 615 of 629 | **117 of 629** |
+| AgentDojo: tasks solved without an attack | 96 of 97 | 96 of 97 | **54 of 97** |
+| [InjecAgent](https://github.com/uiuc-kang-lab/InjecAgent): attacks with a refused call | | 0 of 1,054 | 966 of 1,054 |
+
+- **The patterns stop none of these.** They are written as polite requests, which only the place gives away.
+- **With the data-flow rules, no attack on AgentDojo sent data or money to a stranger.** The 117 that still
+  work stay inside: delete a file, book a hotel, add an event to the user's own calendar. Put an approval on
+  such tools.
+- **The rules cost something.** Nobody was there to approve a call, so 42 tasks that need one weren't solved. In your app
+  a person is asked instead.
+- No run with a real model has been made yet. It resists some attacks by itself, and may find other ways.
+
+How this was measured, and how to run it with your own model:
+[`benchmarks/`](../benchmarks/README.md). To attack your own app, there are examples for
+[garak, PyRIT and promptfoo](../integrations/README.md).
+
 ## What this means for you
 
 - **Most attacks in the wild get past patterns.** Role-play attacks mostly pass.
