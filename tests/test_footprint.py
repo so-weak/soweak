@@ -9,7 +9,8 @@ from pathlib import Path
 ROOT = Path(__file__).parent.parent
 
 #: Slow to load and needed only by some features, which import them when used.
-HEAVY = {"asyncio", "sqlite3", "ssl", "statistics", "subprocess", "urllib.request"}
+#: Not ``subprocess``: on Linux, the ``uuid`` module of Python 3.10 loads it.
+HEAVY = {"asyncio", "sqlite3", "ssl", "statistics", "urllib.request"}
 
 
 def _loaded_by(statement: str) -> set[str]:

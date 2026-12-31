@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 from soweak import (
@@ -46,3 +48,12 @@ def default_pipeline(canaries: list[str], audit_log: InMemoryAuditLog) -> Pipeli
         .build()
     )
     return Pipeline(policy, audit=audit_log)
+
+
+def pytest_terminal_summary(terminalreporter):
+    """On GitHub, name the failed tests on the page of the run, not only in its log."""
+    if os.environ.get("GITHUB_ACTIONS"):
+        stats = terminalreporter.stats
+        for failed in [*stats.get("failed", []), *stats.get("error", [])]:
+            reason = (str(failed.longrepr).strip().splitlines() or [""])[-1][:300]
+            terminalreporter.write_line(f"::error title={failed.nodeid}::{reason}")
