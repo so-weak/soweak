@@ -58,7 +58,6 @@ What this does not do:
 
 from __future__ import annotations
 
-import asyncio
 import dataclasses
 import hashlib
 import time
@@ -232,6 +231,8 @@ class MemoryGuard:
         ttl: float | None = None,
     ) -> MemoryEntry:
         """Async variant of :meth:`write`, with the async side of the pipeline."""
+        import asyncio
+
         ctx, draft = await asyncio.to_thread(self._draft, text, ctx, source, trust, id, ttl)
         decision = await self._pipeline.acheck_input(text, ctx, source=source)
         return await asyncio.to_thread(self._seal, draft, decision)
@@ -344,6 +345,8 @@ class MemoryGuard:
         min_trust: str,
     ) -> tuple[list[MemoryEntry], list[MemoryRefused]]:
         """:meth:`read` in a thread, because the version store and the log may wait."""
+        import asyncio
+
         return await asyncio.to_thread(self.read, items, ctx, min_trust=min_trust)
 
     def read_one(

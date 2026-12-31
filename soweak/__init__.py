@@ -110,6 +110,8 @@ from soweak.grounding import (
     GroundingDetector,
 )
 from soweak.mcp import McpGuard, ToolChanges, pin_tools, scan_tools, verify_tools
+from soweak.memory import MemoryEntry, MemoryGuard, MemoryRefused
+from soweak.messages import MessageRefused, MessageSigner, MessageVerifier, SignedMessage
 from soweak.ml import MLClassifierDetector
 from soweak.output import (
     URLAllowlist,
@@ -197,6 +199,14 @@ __all__ = [
     "pin_tools",
     "scan_tools",
     "verify_tools",
+    # Memory of an agent, and messages between agents
+    "MemoryEntry",
+    "MemoryGuard",
+    "MemoryRefused",
+    "MessageRefused",
+    "MessageSigner",
+    "MessageVerifier",
+    "SignedMessage",
     # budgets & rate limits (LLM10)
     "Budget",
     "BudgetEnforcer",

@@ -52,7 +52,6 @@ What this does not do:
 
 from __future__ import annotations
 
-import asyncio
 import hashlib
 import time
 import uuid
@@ -227,6 +226,8 @@ class MessageVerifier:
         conversation_id: str | None = None,
     ) -> SignedMessage:
         """:meth:`verify` in a thread, because the store and the log may wait."""
+        import asyncio
+
         return await asyncio.to_thread(self.verify, message, conversation_id=conversation_id)
 
     def _objection(self, message: SignedMessage, conversation_id: str | None) -> str:
