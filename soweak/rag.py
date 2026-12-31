@@ -17,7 +17,6 @@ Supported document shapes:
 from __future__ import annotations
 
 import math
-import statistics
 from collections.abc import Iterable, Iterator
 from numbers import Real
 from typing import Any
@@ -302,6 +301,8 @@ class RetrievalAnomalyDetector(Detector):
         if len(scored) < 3:
             return  # need at least 3 to compute deviation
         scores = [s for _, s in scored]
+        import statistics  # loads fractions and decimal
+
         median = statistics.median(scores)
         # Median absolute deviation as a robust spread.
         spread = max(

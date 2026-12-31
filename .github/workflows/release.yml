@@ -50,6 +50,9 @@ jobs:
       - name: Verify wheel + sdist
         run: twine check dist/*
 
+      - name: Check the size and that nothing else is required
+        run: python .github/check_wheel.py dist
+
       - name: Upload artifacts
         uses: actions/upload-artifact@v7
         with:

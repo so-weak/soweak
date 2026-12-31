@@ -50,7 +50,6 @@ What this does not do:
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import copy
 import functools
@@ -825,6 +824,8 @@ def _mark_async(fn: Callable[..., Any]) -> None:
     if sys.version_info >= (3, 12):
         inspect.markcoroutinefunction(fn)
     else:
+        import asyncio
+
         # Recognised by asyncio.iscoroutinefunction; inspect has no hook before 3.12.
         fn._is_coroutine = asyncio.coroutines._is_coroutine  # type: ignore[attr-defined]
 

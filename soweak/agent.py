@@ -33,7 +33,6 @@ Example::
 
 from __future__ import annotations
 
-import asyncio
 import contextvars
 import copy
 import functools
@@ -211,6 +210,8 @@ def _mark_coroutine_function(fn: Callable[..., Any]) -> None:
     if sys.version_info >= (3, 12):
         inspect.markcoroutinefunction(fn)
     else:
+        import asyncio
+
         # Recognised by asyncio.iscoroutinefunction; inspect has no hook before 3.12.
         fn._is_coroutine = asyncio.coroutines._is_coroutine  # type: ignore[attr-defined]
 
@@ -313,6 +314,8 @@ def guarded_tool(
                 if isinstance(limiter.store, IN_MEMORY_STORES):
                     allowed = limiter.allow(fn.__name__, user)
                 else:
+                    import asyncio
+
                     allowed = await asyncio.to_thread(limiter.allow, fn.__name__, user)
                 check_rate(allowed, ctx, args, kwargs)
             if approval == "human":

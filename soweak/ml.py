@@ -27,7 +27,6 @@ Sentence-transformer based grounding lives in :mod:`soweak.embeddings`.
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -98,6 +97,8 @@ class MLClassifierDetector(Detector):
         return self._iter(payload)
 
     async def ainspect(self, payload: Payload, ctx: Context) -> list[Signal]:
+        import asyncio
+
         return await asyncio.to_thread(lambda: list(self.inspect(payload, ctx)))
 
     def _iter(self, payload: Payload) -> Iterator[Signal]:

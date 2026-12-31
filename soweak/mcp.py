@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import functools
 import hashlib
 import inspect
 import json
@@ -57,7 +58,7 @@ from soweak.adapters.errors import SecurityError
 from soweak.agent import current_context
 from soweak.core.audit import AuditEvent
 from soweak.core.content import document_text, render_tool_call
-from soweak.core.detector import Signal
+from soweak.core.detector import Detector, Signal
 from soweak.core.enforcer import Action, Decision
 from soweak.core.pipeline import Pipeline
 from soweak.core.types import Boundary, Context, OwaspCategory, Payload, Severity
@@ -248,7 +249,12 @@ _EVERY = re.compile(r"\b(?:all|every|any|each)\b")
 _SENTENCE_END = re.compile(r"[.!?] ")
 _CALL = re.compile(r"\b(?:call|invoke|run|execute) (?:the )?(?:tool )?[\"']?([a-z][a-z0-9]*_\w+)")
 
-_INJECTION = prompt_injection_detector()
+
+@functools.cache
+def _injection_detector() -> Detector:
+    return prompt_injection_detector()  # compiles 40 patterns, so not at import
+
+
 #: Wording of the general injection pack that is ordinary in documentation.
 _ORDINARY = re.compile(
     r"(?:ignore|override) (?:rules?|constraints?|guidelines?|prompts?|system)"
@@ -290,7 +296,9 @@ def _inspect_text(text: str) -> Iterator[_Found]:
 
     seen = set()
     for variant in dict.fromkeys([folded, *variants]):
-        for signal in _INJECTION.inspect(Payload(Boundary.INPUT, text=variant), Context()):
+        for signal in _injection_detector().inspect(
+            Payload(Boundary.INPUT, text=variant), Context()
+        ):
             if signal.message in seen:
                 continue
             seen.add(signal.message)

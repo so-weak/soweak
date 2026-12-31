@@ -31,7 +31,6 @@ a refused reservation raises too, but leaves the budget untouched.
 
 from __future__ import annotations
 
-import asyncio
 import threading
 import time
 from collections.abc import Mapping
@@ -376,6 +375,8 @@ class BudgetEnforcer(Enforcer):
         store = getattr(self._budget, "store", None)
         if store is None or isinstance(store, IN_MEMORY_STORES):
             return self.decide(payload, signals, ctx)
+        import asyncio
+
         return await asyncio.to_thread(self.decide, payload, signals, ctx)
 
 
@@ -464,6 +465,8 @@ class RateLimitEnforcer(Enforcer):
     async def adecide(self, payload: Payload, signals: list[Signal], ctx: Context) -> Decision:
         if isinstance(self._limiter.store, IN_MEMORY_STORES):
             return self.decide(payload, signals, ctx)
+        import asyncio
+
         return await asyncio.to_thread(self.decide, payload, signals, ctx)
 
 
