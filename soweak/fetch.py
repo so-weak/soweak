@@ -308,7 +308,7 @@ class SafeFetcher:
         self._max_redirects = max_redirects
         self._proxy = urllib.parse.urlsplit(proxy) if proxy is not None else None
         if self._proxy and not (
-            self._proxy.scheme == "http" and self._proxy.hostname and (self._proxy.port or 80)
+            self._proxy.scheme == "http" and self._proxy.hostname and self._proxy.port != 0
         ):
             raise ValueError("proxy must look like 'http://proxy.example.com:3128'")
         self._resolver = resolver or _system_resolver
