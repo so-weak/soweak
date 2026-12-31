@@ -649,8 +649,9 @@ class KillSwitch:
         switch.stop("refunds the wrong orders", by="alice", agent="support-bot")
         switch.release(by="alice", agent="support-bot")
 
-    Without a store it is known in this process only. Give it a store of its own:
-    whatever resets the store releases every stop. Both commands are logged.
+    Without a store it is known in this process only. Give it a store of its own,
+    where the agent's tools can't write: whatever resets the store releases every
+    stop. Both commands are logged.
     """
 
     def __init__(self, store: CounterStore | None = None, name: str = "kill-switch") -> None:
