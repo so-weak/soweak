@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "soweak"
-version = "3.12.1"
-description = "Zero-dependency LLM security middleware for Python: prompt-injection and secret scanning, tool-call and data-flow control, MCP guarding, streaming redaction, budgets and audit logs for OpenAI, Anthropic, Google Gen AI and LangChain."
+version = "3.13.0"
+description = "Zero-dependency security kit for LLM apps, AI agents and MCP: prompt-injection and secret scanning, tool, memory and data-flow control, budgets, repository scans and self-tests, mapped to the OWASP LLM, Agentic and MCP Top 10. For OpenAI, Anthropic, Google Gen AI and LangChain."
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
@@ -48,6 +48,9 @@ keywords = [
     "mcp",
     "mcp-security",
     "agent-security",
+    "agentic-ai",
+    "ai-agents",
+    "owasp-agentic",
     "llm",
     "genai",
     "nlp",

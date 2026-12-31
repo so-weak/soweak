@@ -87,7 +87,19 @@ soweak audit mcp tools.json --lock mcp.lock          # fail if they are poisoned
 the scan finds a problem; `--reviewed NAME` accepts a tool that you looked at. More in
 [MCP servers](mcp.md).
 
-## Check models and packages
+## Check a repository
+
+```bash
+soweak audit project                         # agent instructions and MCP configs
+soweak audit project --allow-server docs     # fail for any other MCP server
+soweak audit packages                        # names that look like another package
+soweak audit packages --online               # and that don't exist: asks PyPI and npm
+```
+
+They fail for findings that are `high` or `critical`. `--reviewed FILE:CODE` accepts one. More in
+[project scan](project-scan.md).
+
+## Check models and installed packages
 
 ```bash
 soweak audit model ./weights.bin                             # print the SHA-256
@@ -114,6 +126,9 @@ soweak audit canaries --corpus canaries.json --model mymodule:call_llm
 - run: soweak redteam --policy policy.yaml --fail-under 90
 - run: soweak test policy.yaml --require LLM06
 - run: soweak audit mcp tools.json --lock mcp.lock
+- run: soweak audit project --allow-server docs
+- run: soweak audit packages
 ```
 
-The same checks as Python functions are in `soweak.audit_tools`, `soweak.redteam` and `soweak.mcp`.
+The same checks as Python functions are in `soweak.audit_tools`, `soweak.redteam`,
+`soweak.selftest`, `soweak.mcp`, `soweak.project` and `soweak.packages`.

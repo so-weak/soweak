@@ -14,6 +14,7 @@ says what the control doesn't do.
 | [Fetching URLs](fetching-urls.md) | How do I let a model open web pages without opening my network? |
 | [Links and images](links.md) | How do I stop a reply from leaking data through a URL? |
 | [MCP servers](mcp.md) | Can I trust the tools of an MCP server, and did they change? |
+| [Project scan](project-scan.md) | Is a repository safe to open with a coding agent, and are its packages real? |
 | [Memory and messages](memory-and-messages.md) | How do I keep an agent's memory, and messages between agents, from being forged? |
 | [Budgets and rate limits](budgets.md) | How do I cap tokens, cost and requests for each user? |
 | [Retrieval and output](retrieval-and-output.md) | How do I check documents, and HTML, SQL or claims in a reply? |

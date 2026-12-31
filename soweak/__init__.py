@@ -1,4 +1,4 @@
-"""soweak — OWASP LLM Top 10 security middleware framework.
+"""soweak — security kit for LLM apps, AI agents and MCP servers.
 
 A library logger named ``"soweak"`` is created at import time and given a
 :class:`~logging.NullHandler`. Configure it like any other Python logger to
@@ -147,7 +147,7 @@ from soweak.streaming import RepetitionDetector
 # is silent (NullHandler) per library best practice.
 _logging.getLogger(__name__).addHandler(_logging.NullHandler())
 
-__version__ = "3.12.1"
+__version__ = "3.13.0"
 
 __all__ = [
     # version

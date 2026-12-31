@@ -27,8 +27,8 @@ see [`CHANGELOG.md`](CHANGELOG.md); for what is covered today see
 - Redis-backed `CounterStore` and `WindowStore` as an extra.
 - Guarded `messages.stream()` for Anthropic, and Google Live sessions.
 - Adapters for more agent frameworks, chosen by demand: open an issue.
-- Published results on an agent benchmark such as AgentDojo, in addition to the
-  detection benchmarks.
+- AgentDojo results with a real model. The runner is in `benchmarks/`; the published
+  numbers are for an agent that obeys every hidden instruction.
 - Sigstore verification for model files in `soweak audit model`.
 
 ## Not planned

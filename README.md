@@ -5,14 +5,16 @@
 [![CI](https://github.com/so-weak/soweak/actions/workflows/ci.yml/badge.svg)](https://github.com/so-weak/soweak/actions/workflows/ci.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
-**soweak is a Python library that checks what goes into and comes out of a large
-language model (LLM), and blocks, cleans or logs it by rules that you write.**
+**soweak is a security kit for Python apps that use a large language model (LLM):
+chatbots, document search, agents and MCP servers. It checks what goes into and comes
+out of the model, and blocks, cleans or logs it by rules that you write.**
 
 A model can't tell your instructions from text that it was only given to read. So
 a user, a web page or an e-mail can make it drop its rules, give away data, or call
 a tool that it shouldn't. soweak sits between your app and the model and checks the
 places where that does damage. It runs inside your app, needs no other packages, and
-sends nothing anywhere by itself.
+sends nothing anywhere by itself. What it does about each risk of the OWASP Top 10 for
+LLM apps, agents and MCP is on [one page](https://github.com/so-weak/soweak/blob/main/docs/owasp-coverage.md).
 
 ## See it work
 
@@ -104,7 +106,7 @@ knows what common attacks or secrets look like, and misses others.
 | Your bill | `TokenBudget`, `CostBudget`, `RateLimitEnforcer` | holds | [Budgets](https://github.com/so-weak/soweak/blob/main/docs/budgets.md) |
 | Retrieved documents; HTML and SQL in replies | `TenantIsolationDetector`, `sanitize_html`, `is_safe_sql` | both | [Retrieval and output](https://github.com/so-weak/soweak/blob/main/docs/retrieval-and-output.md) |
 | The record of what happened | `JsonLinesAuditLog` | | [Audit log](https://github.com/so-weak/soweak/blob/main/docs/audit-log.md) |
-| A repository: agent instructions, MCP configs, packages | `soweak audit project` | both | [Project scan](https://github.com/so-weak/soweak/blob/main/docs/project-scan.md) |
+| A repository: agent instructions, MCP configs, packages | `soweak audit project`, `soweak audit packages` | both | [Project scan](https://github.com/so-weak/soweak/blob/main/docs/project-scan.md) |
 | A release, in CI | `soweak test`, `soweak audit` | | [Command line](https://github.com/so-weak/soweak/blob/main/docs/command-line.md) |
 
 Rules can also live in a [YAML or JSON file](https://github.com/so-weak/soweak/blob/main/docs/policy-files.md).

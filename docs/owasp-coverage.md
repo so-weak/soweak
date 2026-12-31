@@ -52,8 +52,8 @@ Here **holds** and **finds** say for each control whether it depends on recognis
 | Sensitive information disclosure | LLM02 | LLM02 | [detection and removal](getting-started.md) of secrets and personal data, in and out | finds |
 | Excessive agency | LLM06 | LLM03 | [scopes, approvals, rate limits, data-flow rules](tools-and-agents.md) | holds |
 | Supply chain | LLM03 | LLM04 | [pinned MCP tools](mcp.md) | holds |
-| | | | [`soweak audit model`, `deps` and `mcp`](command-line.md) | before you deploy |
-| Data and model poisoning | LLM04 | LLM05 | [`soweak audit canaries`](command-line.md#check-models-and-packages) | before you deploy; a hint, no proof |
+| | | | [`soweak audit model`, `deps` and `mcp`](command-line.md), [`packages` and `project`](project-scan.md) | before you deploy |
+| Data and model poisoning | LLM04 | LLM05 | [`soweak audit canaries`](command-line.md#check-models-and-installed-packages) | before you deploy; a hint, no proof |
 | Unbounded consumption | LLM10 | LLM06 | [token and cost budgets, rate limits](budgets.md) | holds |
 | | | | [loop detection](budgets.md#a-model-that-repeats-itself) | finds |
 | Misinformation | LLM09 | LLM07 | [citation and grounding checks](retrieval-and-output.md#claims-without-a-source) | finds; no fact check |

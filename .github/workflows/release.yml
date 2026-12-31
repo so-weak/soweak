@@ -25,7 +25,7 @@ jobs:
         run: test "$GITHUB_REF_NAME" = "v$(python -c 'import soweak; print(soweak.__version__)')"
       - run: pytest -W error::ResourceWarning
       - run: mypy soweak
-      - run: ruff check soweak tests && black --check soweak tests && isort --check-only soweak tests
+      - run: ruff check soweak tests benchmarks integrations && black --check soweak tests benchmarks integrations && isort --check-only soweak tests benchmarks integrations
 
   build:
     name: Build wheel + sdist

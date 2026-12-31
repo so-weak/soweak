@@ -11,14 +11,6 @@ import soweak
 from soweak.cli import build_parser
 from soweak.risks import RISKS, Coverage
 
-#: Names from features that are written at the same time. A name in here is skipped
-#: as long as it doesn't exist, and checked like the others once it does.
-#: Remove the entry when the feature is there.
-NOT_THERE_YET = {
-    "soweak.packages.check_packages",
-    "soweak.project.scan_project",
-}
-
 TITLES = {
     "LLM01": "Prompt Injection",
     "LLM02": "Sensitive Information Disclosure",
@@ -88,8 +80,6 @@ def test_each_risk_is_described_in_whole_sentences(risk):
 
 @pytest.mark.parametrize("name", sorted({f for r in RISKS.values() for f in r.features}))
 def test_every_feature_exists(name):
-    if name in NOT_THERE_YET and not exists(name):
-        pytest.skip(f"{name} isn't there yet")
     assert exists(name)
 
 

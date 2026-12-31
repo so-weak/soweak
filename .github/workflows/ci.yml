@@ -111,9 +111,9 @@ jobs:
       - run: |
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
-      - run: ruff check soweak tests
-      - run: black --check soweak tests
-      - run: isort --check-only soweak tests
+      - run: ruff check soweak tests benchmarks integrations
+      - run: black --check soweak tests benchmarks integrations
+      - run: isort --check-only soweak tests benchmarks integrations
 
   build:
     name: build wheel + sdist + twine check

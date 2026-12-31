@@ -10,6 +10,8 @@ Subcommands:
   ``soweak audit canaries`` run a canary corpus through a model callable (LLM04)
   ``soweak audit policy``   lint a soweak Policy for misconfigurations
   ``soweak audit mcp``      check and pin the tools of an MCP server (LLM03)
+  ``soweak audit project``  check agent instructions and MCP configs in a repository
+  ``soweak audit packages`` check dependencies for look-alike and missing packages
   ``soweak redteam``        replay the OWASP probe corpus, report coverage
   ``soweak test``           attack your own policy, tools and MCP lock
   ``soweak aisvs``          what soweak has for each OWASP AISVS requirement
@@ -538,6 +540,42 @@ def _cmd_audit_mcp(args: argparse.Namespace) -> int:
     return 0 if ok else 1
 
 
+def _cmd_audit_project(args: argparse.Namespace) -> int:
+    from soweak.project import audit_project
+
+    # Without an "=", any command or address behind the name is fine.
+    allowed = {
+        name: value if fixed else None
+        for name, fixed, value in (server.partition("=") for server in args.allow_server)
+    }
+    with _reading(args.folder):
+        text, code = audit_project(
+            args.folder,
+            allowed_servers=allowed or None,
+            reviewed=args.reviewed,
+            as_json=args.json,
+        )
+    print(text)
+    return code
+
+
+def _cmd_audit_packages(args: argparse.Namespace) -> int:
+    from soweak.packages import audit_packages
+
+    paths = args.paths or ["."]
+    with _reading(", ".join(paths)):
+        text, code = audit_packages(
+            paths if len(paths) > 1 else paths[0],
+            online=args.online,
+            known=args.known,
+            min_age_days=args.min_age,
+            reviewed=args.reviewed,
+            as_json=args.json,
+        )
+    print(text)
+    return code
+
+
 def _escaped(text: str) -> str:
     return json.dumps(text)[1:-1]
 
@@ -661,6 +699,52 @@ def build_parser() -> argparse.ArgumentParser:
     )
     amcp.add_argument("--json", action="store_true", help="Emit JSON results")
     amcp.set_defaults(func=_cmd_audit_mcp)
+
+    apr = audit_sub.add_parser(
+        "project", help="Check the agent instructions and MCP configs of a repository"
+    )
+    apr.add_argument("folder", nargs="?", default=".", help="The repository (default: .)")
+    apr.add_argument(
+        "--allow-server",
+        metavar="NAME[=COMMAND]",
+        action="append",
+        default=[],
+        help="Fail for MCP servers that aren't named; also fix the command or URL (repeatable)",
+    )
+
+    apk = audit_sub.add_parser(
+        "packages", help="Check dependencies for look-alike and missing packages"
+    )
+    apk.add_argument("paths", nargs="*", help="Folders or files (default: .)")
+    apk.add_argument(
+        "--online",
+        action="store_true",
+        help="Ask PyPI and npm if the packages exist. This sends them the names",
+    )
+    apk.add_argument(
+        "--known",
+        metavar="NAME",
+        action="append",
+        default=[],
+        help="A package you vouch for; its name isn't sent (repeatable)",
+    )
+    apk.add_argument(
+        "--min-age",
+        metavar="DAYS",
+        type=int,
+        default=30,
+        help="With --online, report packages younger than this (default: 30)",
+    )
+    for check, function in ((apr, _cmd_audit_project), (apk, _cmd_audit_packages)):
+        check.add_argument(
+            "--reviewed",
+            metavar="FILE:CODE",
+            action="append",
+            default=[],
+            help="Accept this finding: it is shown but doesn't count (repeatable)",
+        )
+        check.add_argument("--json", action="store_true", help="Emit JSON results")
+        check.set_defaults(func=function)
 
     redteam = sub.add_parser(
         "redteam",
