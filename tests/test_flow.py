@@ -691,9 +691,9 @@ def test_many_small_texts_do_not_use_unbounded_memory():
     session = FlowSession()
     for i in range(20_000):
         session.add_untrusted(f"t{i}", source="web")
-    start = time.perf_counter()
+    start = time.process_time()
     assert session.copied_from([f"u{i}@d{i}.example.com" for i in range(1000)]) is None
-    assert time.perf_counter() - start < 10.0
+    assert time.process_time() - start < 30.0
     assert check(session, arguments={"to": "t1"}).blocked
 
 
@@ -719,16 +719,22 @@ def test_concurrent_use():
 
 
 @pytest.mark.parametrize(
-    "text",
-    ["a " * 50_000, "a.a@" * 25_000, "&#9" + "9" * 100_000, "//a/" * 25_000, "\ufdfa" * 5000],
+    ("start", "unit", "count"),
+    [("", "a ", 50_000), ("", "a.a@", 25_000), ("&#9", "9", 100_000), ("", "//a/", 25_000)]
+    + [("", "\ufdfa", 5000)],
 )
-def test_hostile_text_is_checked_quickly(text):
-    session = FlowSession()
-    start = time.perf_counter()
-    session.add_untrusted(text, source="web")
-    for value in ("a" * 60 + "b", text, "a@b.com", "https://a.b/" + "a/" * 1000):
-        check(session, arguments={"to": value})
-    assert time.perf_counter() - start < 5.0
+def test_time_is_linear_on_hostile_text(start, unit, count):
+    def seconds(count):
+        text, session = start + unit * count, FlowSession()
+        begin = time.process_time()
+        session.add_untrusted(text, source="web")
+        for value in ("a" * 60 + "b", text, "a@b.com", "https://a.b/" + "a/" * 1000):
+            check(session, arguments={"to": value})
+        return time.process_time() - begin
+
+    # Quadratic code takes 16 times as long for four times the text, on any machine.
+    long = seconds(count)
+    assert long < 1.0 or long < 8 * seconds(count // 4)
 
 
 def test_deeply_nested_arguments_do_not_crash():

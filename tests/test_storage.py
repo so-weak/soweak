@@ -218,11 +218,14 @@ def test_rate_limiter_with_sqlite_persists(tmp_path: Path) -> None:
         assert not r2.allow("u")
 
 
-def test_rate_limiter_custom_window_seconds() -> None:
+def test_rate_limiter_custom_window_seconds(monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [1000.0]
+    monkeypatch.setattr(time, "time", lambda: now[0])
     r = RateLimiter(1, window_seconds=0.1)
     assert r.allow("u")
+    now[0] += 0.05
     assert not r.allow("u")
-    time.sleep(0.15)
+    now[0] += 0.1
     assert r.allow("u")
 
 
@@ -332,7 +335,7 @@ def test_sqlite_open_does_not_retry_other_errors(tmp_path: Path) -> None:
     started = time.monotonic()
     with pytest.raises(sqlite3.OperationalError, match="unable to open"):
         SqliteCounterStore(tmp_path / "missing-dir" / "x.db")
-    assert time.monotonic() - started < 1.0
+    assert time.monotonic() - started < 4.0  # it would retry for 5
 
 
 # ---------------- prefix reset ----------------
