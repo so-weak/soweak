@@ -21,7 +21,7 @@ check in your build.
 | Misinformation | LLM09 | LLM07 | [citation and grounding checks](retrieval-and-output.md#claims-without-a-source) | finds; no fact check |
 | System prompt leakage (2026: hidden context exposure) | LLM07 | LLM08 | [canaries](retrieval-and-output.md#checks-on-a-reply) in the reply | holds for the marker itself |
 | | | | extraction patterns in the input | finds |
-| Vector and embedding weaknesses | LLM08 | LLM09 | [tenant isolation, provenance](retrieval-and-output.md) | holds |
+| Vector and embedding weaknesses | LLM08 | LLM09 | [tenant isolation, provenance](retrieval-and-output.md) | holds, once set up as the guide says |
 | | | | score outliers, hidden instructions | finds |
 | Improper output handling | LLM05 | LLM10 | [link allowlists](links.md), [HTML cleaning, SQL checks](retrieval-and-output.md) | holds, within their limits |
 | | | | HTML, SQL and shell patterns | finds |

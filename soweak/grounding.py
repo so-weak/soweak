@@ -173,7 +173,7 @@ class GroundingDetector(Detector):
     """Flag output sentences with low lexical overlap against the retrieval
     context for the request.
 
-    Heuristic: tokenise to ASCII words ≥4 chars, drop stopwords, compute the
+    Heuristic: tokenise to words of 3 characters or more, drop stopwords, compute the
     intersection-over-output-sentence ratio against retrieval tokens. Below
     ``min_overlap`` triggers a signal. Sentences shorter than
     ``min_sentence_tokens`` are skipped (too short to ground reliably).

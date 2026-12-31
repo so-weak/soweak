@@ -76,8 +76,9 @@ Categories are given as 2025 id / 2026 id.
 | | the same: arguments copied from untrusted text | Heuristic: finds copies, not paraphrases |
 | LLM07 / LLM08 System prompt leakage | `CanaryDetector` | Enforced for the marker itself; a paraphrased prompt passes |
 | | extraction patterns in the input | Heuristic |
-| LLM08 / LLM09 Vector and embedding | `TenantIsolationDetector`, `ProvenanceDetector` | Enforced |
-| | `RetrievalAnomalyDetector` | Heuristic |
+| LLM08 / LLM09 Vector and embedding | `TenantIsolationDetector` | Enforced, if the request's `Context` has a `tenant_id` |
+| | `ProvenanceDetector` | Enforced, with `BlockEnforcer(min_severity=Severity.MEDIUM)`: its signals are `MEDIUM` |
+| | `RetrievalAnomalyDetector` | Heuristic, `MEDIUM` as well |
 | LLM10 / LLM06 Unbounded consumption | `TokenBudget`, `CostBudget`, `RateLimiter` | Enforced |
 | | `RepetitionDetector` | Heuristic |
 | LLM09 / LLM07 Misinformation | `CitationRequiredDetector`, `GroundingDetector`, `EmbeddingGroundingDetector` | Heuristic, and not a fact check |
