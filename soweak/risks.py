@@ -148,7 +148,7 @@ _ALL = (
         "Excessive Agency",
         "The model has more tools, rights or freedom than its task needs, and uses them wrongly.",
         _STOPS,
-        "guarded_tool authorize FlowDetector ToolRule",
+        "guarded_tool authorize FlowDetector ToolRule SafeFetcher",
         "A guarded tool doesn't run without its scopes, without the approval you ask for, or "
         "beyond its rate limit, whatever the model says.",
         "Guard every tool, grant few scopes, and decide what a person has to approve. A call that "
@@ -236,9 +236,9 @@ _ALL = (
         "Agentic Supply Chain Vulnerabilities",
         "A tool, plugin or agent that is loaded at run time is hostile, or becomes so later.",
         _HELPS,
-        "McpGuard pin_tools verify_tools check_packages",
-        "With a lock, new and changed MCP tools are refused. What happens behind an unchanged "
-        "definition can't be seen.",
+        "McpGuard pin_tools verify_tools check_packages scan_project",
+        "With a lock, new and changed MCP tools are refused, and scan_project reports servers "
+        "without a fixed version. What happens behind an unchanged definition can't be seen.",
         "Look at tools before you pin them, and pin the versions of packages and servers.",
     ),
     _risk(
@@ -257,10 +257,10 @@ _ALL = (
         "Something false or hostile is saved to memory and steers later conversations.",
         _HELPS,
         "MemoryGuard IndirectInjectionDetector ProvenanceDetector",
-        "What is written to memory is checked first, and known wordings of an injection are "
-        "refused. A believable lie passes.",
-        "Decide who may write to memory, keep it apart for each user, and delete what is no longer "
-        "needed.",
+        "Entries that were changed in the store, belong to another user or have expired are "
+        "refused. Of the text itself only known wordings are found: a believable lie passes.",
+        "Say truthfully where each text comes from, ask for enough trust when you read, and keep "
+        "the key away from the store.",
     ),
     _risk(
         "ASI07",
@@ -270,7 +270,7 @@ _ALL = (
         "MessageSigner MessageVerifier",
         "Forged, altered and repeated messages are refused. An agent that was taken over signs its "
         "messages as before, and a signature doesn't hide the content.",
-        "Give each agent its own key, keep the keys safe, and use TLS.",
+        "Use another key for each pair of agents, treat the content as untrusted, and use TLS.",
     ),
     _risk(
         "ASI08",
@@ -299,8 +299,8 @@ _ALL = (
         "An agent keeps working against its purpose, after an attack or by itself.",
         _HELPS,
         "KillSwitch KillSwitchEnforcer StepLimit guarded_tool JsonLinesAuditLog",
-        "You can halt agents, limit them, and see in the audit log what was decided. Nothing "
-        "notices by itself that an agent went wrong.",
+        "You can halt an agent at its next check, limit it, and see in the audit log what was "
+        "decided. Nothing notices by itself that an agent went wrong.",
         "Watch the log, set alerts, and decide who may halt what.",
     ),
     _risk(
@@ -310,8 +310,8 @@ _ALL = (
         _HELPS,
         "soweak.detectors.input_dlp_detector soweak.detectors.output_dlp_detector RedactEnforcer "
         "scan_project",
-        "Tokens in known formats are masked in text that goes through the pipeline, and reported "
-        "when they are in your source files.",
+        "Tokens in known formats are masked in text that goes through the pipeline, and "
+        "scan_project reports secrets that an MCP config has in plain text.",
         "Use a secret store and short-lived tokens, and replace every token that was exposed.",
     ),
     _risk(
@@ -341,9 +341,9 @@ _ALL = (
         "Software Supply Chain Attacks & Dependency Tampering",
         "A server, SDK or plugin from a public registry contains hostile code.",
         _HELPS,
-        "check_packages soweak.audit_tools.check_packages_against_blocklist",
-        "Packages are checked by name, before you install them or against your blocklist. Nobody "
-        "looks into their code.",
+        "check_packages soweak.audit_tools.check_packages_against_blocklist scan_project",
+        "Packages are checked by name, and MCP configs for servers without a fixed version. "
+        "Nobody looks into their code.",
         "Pin versions with hashes, run a vulnerability scanner, and give servers few rights.",
     ),
     _risk(
@@ -372,9 +372,9 @@ _ALL = (
         "Insufficient Authentication & Authorization",
         "Servers and tools don't check who is calling, or what that caller may do.",
         _YOURS,
-        "guarded_tool authorize",
-        "On a server that you write, guarded_tool refuses calls without the scopes you ask for. "
-        "It doesn't check a token or a login.",
+        "guarded_tool authorize MessageVerifier",
+        "On a server that you write, guarded_tool refuses calls without the scopes you ask for, "
+        "and MessageVerifier forged messages. Neither checks a token or a login.",
         "Check the token of every request, and fill the Context from it.",
     ),
     _risk(
@@ -392,9 +392,9 @@ _ALL = (
         "Shadow MCP Servers",
         "MCP servers are running that nobody approved or knows about.",
         _YOURS,
-        "McpGuard",
-        "With a lock, your own client uses only the tools you looked at. Servers elsewhere in your "
-        "company can't be found from in here.",
+        "McpGuard scan_project",
+        "With a lock, your own client uses only the tools you looked at, and scan_project reports "
+        "servers in a repository that aren't on your list. Others can't be found from in here.",
         "Keep a list of approved servers, and look for others in the network.",
     ),
     _risk(
@@ -404,8 +404,8 @@ _ALL = (
         "another.",
         _HELPS,
         "TenantIsolationDetector MemoryGuard FlowSession RedactEnforcer",
-        "Documents of another tenant are blocked, and keys in known formats masked, before the "
-        "model reads them.",
+        "Documents and memories of another tenant are refused before the model reads them, and "
+        "keys in known formats are masked.",
         "Use one FlowSession and one memory for each conversation or user, and keep them for a "
         "short time.",
     ),

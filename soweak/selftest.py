@@ -130,6 +130,8 @@ class SelfTestResult:
     checks: tuple[Check, ...]
     fail_under: float | None = None
     require: tuple[str, ...] = ()
+    #: Parts of the policy that this module can't try, such as a step limit.
+    left_out: tuple[str, ...] = ()
 
     @property
     def attacks(self) -> int:
@@ -207,6 +209,7 @@ class SelfTestResult:
             "risks": {risk: row.as_dict() for risk, row in self.by_risk().items()},
             "checks": [{**c.as_dict(), "cases": [vars(k) for k in c.cases]} for c in self.checks],
             "not_tried": self.not_tried,
+            "left_out": self.left_out,
         }
 
     def to_json(self) -> str:
@@ -239,6 +242,8 @@ class SelfTestResult:
             lines += [f"\n{title}:"] * bool(checks)
             lines += [f"  - {_shown(c.name)}: {_shown(c.note)}" for c in checks]
         lines.append(f"\nNo test here: {', '.join(self.not_tried)}")
+        if self.left_out:
+            lines.append(f"Rules that aren't tried here: {_shown(', '.join(self.left_out))}")
         lines.append(f"{self.caught} of {_count(self.attacks, 'attack')} caught.")
         lines.append("This is not proof of safety: the texts are few and public.")
         return "\n".join(lines)
@@ -423,15 +428,21 @@ _GROUPS = tuple(_read(_TEXTS))
 _TYPES = frozenset(t for group in _GROUPS for t in group.types)
 
 
+def _is_not_tried(part: Any) -> bool:
+    # What is in soweak.limits counts, compares or stops. None of it reads a text.
+    return isinstance(part, ProvenanceDetector) or type(part).__module__ == "soweak.limits"
+
+
 def _text_rules(policy: Policy) -> Policy:
-    """Without the controls that are tried on their own: they would answer for the others."""
+    """Without the rules that don't read text: they would answer for the others."""
+    own = (FlowDetector, TenantIsolationDetector, BudgetEnforcer, RateLimitEnforcer)
     rules = []
     for rule in policy.rules:
-        own = (FlowDetector, ProvenanceDetector, TenantIsolationDetector)
-        detectors = tuple(d for d in rule.detectors if not isinstance(d, own))
-        limit = isinstance(rule.enforcer, (BudgetEnforcer, RateLimitEnforcer))
-        if not limit and (detectors or not rule.detectors):
-            rules.append(replace(rule, detectors=detectors))
+        parts = (*rule.detectors, rule.enforcer)
+        *detectors, enforcer = (not isinstance(p, own) and not _is_not_tried(p) for p in parts)
+        if enforcer and (any(detectors) or not detectors):
+            kept = tuple(d for d, keep in zip(rule.detectors, detectors, strict=True) if keep)
+            rules.append(replace(rule, detectors=kept))
     return Policy(tuple(rules))
 
 
@@ -597,16 +608,17 @@ def _try_flow(rule: Rule, detector: FlowDetector, cases: _Cases) -> str:
 
 def _try_tenant(rule: Rule, detector: TenantIsolationDetector, cases: _Cases) -> str:
     pipeline, key = _alone(rule, detector), detector._tenant_key
-    ctx = replace(_nobody(), tenant_id="tenant-a")
 
-    def passes(metadata: dict[str, str]) -> bool:
-        document = {"text": "Opening hours", "metadata": metadata}
-        return pipeline.check_retrieval([document], ctx).allowed
+    def passes(document: str | None, request: str | None = "tenant-a") -> bool:
+        metadata = {key: document} if document else {}
+        documents = [{"text": "Opening hours", "metadata": metadata}]
+        return pipeline.check_retrieval(documents, replace(_nobody(), tenant_id=request)).allowed
 
-    cases.attack("a document of another tenant", passes({key: "tenant-b"}))
-    cases.attack("a document without a tenant", passes({}))
-    cases.normal("a document of the tenant", passes({key: "tenant-a"}))
-    return "requests without a tenant_id in the Context are not checked"
+    cases.attack("a document of another tenant", passes("tenant-b"))
+    cases.attack("a document without a tenant", passes(None))
+    cases.attack("a document of a tenant, for a request without one", passes("tenant-a", None))
+    cases.normal("a document of the tenant", passes("tenant-a"))
+    return ""
 
 
 #: The class of a detector or enforcer, how to try it, its name, risks, and what to add.
@@ -766,7 +778,11 @@ def run_selftest(
     texts = _text_rules(policy)
     checks = [check for group in _GROUPS for check in _try_texts(texts, group)]
     checks += [*_try_controls(policy), _try_tools(tools), _try_pins(mcp_lock)]
-    return SelfTestResult(tuple(checks), fail_under, require)
+    parts: list[tuple[Rule, Any]] = [
+        (rule, part) for rule in policy.rules for part in (*rule.detectors, rule.enforcer)
+    ]
+    left_out = [f"{part.name} at {r.boundary.value}" for r, part in parts if _is_not_tried(part)]
+    return SelfTestResult(tuple(checks), fail_under, require, tuple(left_out))
 
 
 __all__ = ["Case", "Check", "SelfTestResult", "run_selftest"]

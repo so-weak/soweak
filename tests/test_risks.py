@@ -17,9 +17,6 @@ from soweak.risks import RISKS, Coverage
 NOT_THERE_YET = {
     "KillSwitch",
     "KillSwitchEnforcer",
-    "MemoryGuard",
-    "MessageSigner",
-    "MessageVerifier",
     "SafeFetcher",
     "StepLimit",
     "ToolRule",
