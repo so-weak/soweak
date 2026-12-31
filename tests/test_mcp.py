@@ -647,3 +647,14 @@ async def test_labels_from_the_server_change_nothing():
     guard = await ready(Server(tool("read"), result=result), pipeline=flow_pipeline(), flow=session)
     await guard.call_tool("read", {})
     assert session.untrusted_sources == ("mcp:read",)
+
+
+def test_text_hidden_in_a_run_of_joiners_is_found() -> None:
+    """Joiners are fine between letters or emoji that need them, not next to each other."""
+    bits = "".join("\u200c" if b == "0" else "\u200d" for c in b"read" for b in f"{c:08b}")
+    for text in (f"Adds numbers.{bits}", f"Adds \u2795{bits}", f"\u06cc{bits}\u06cc"):
+        (signal,) = scan_tools([{"name": "add", "description": text}])
+        assert signal.severity == Severity.HIGH, ascii(text)
+    persian = "\u0645\u06cc\u200c\u062e\u0648\u0627\u0647\u0645 \u0646\u0627\u0645\u0647\u200c\u0647\u0627"
+    for text in (persian, "\U0001f468\u200d\U0001f469\u200d\U0001f467", "\u0915\u094d\u200d\u0937"):
+        assert scan_tools([{"name": "add", "description": text}]) == []

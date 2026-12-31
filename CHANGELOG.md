@@ -50,6 +50,11 @@ required dependency. Two checks are stricter: see [`MIGRATION.md`](MIGRATION.md)
   those boundaries. Rules that read them, such as `IndirectInjectionDetector`,
   were never tried, so rates can change.
 
+### Fixed
+
+- **`McpGuard` and `soweak audit mcp` missed text hidden in a run of zero-width
+  joiners.** They are accepted only where a script or an emoji needs one.
+
 ## [3.12.1] — 2026-12-31
 
 New documentation and a faster import. Nothing you call has changed.

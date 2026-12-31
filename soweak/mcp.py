@@ -365,8 +365,8 @@ def _inspect_characters(text: str) -> Iterator[_Found]:
             kinds["control"] += 1
         elif 0xFE00 <= code <= 0xFE0F:
             kinds["selector"] += "\ufe00" <= text[i - 1 : i] <= "\ufe0f"  # one is an emoji style
-        elif char in "\u200c\u200d" and not (text[i - 1 : i] + text[i + 1 : i + 2]).isascii():
-            continue  # joins emoji, and letters in Persian and Indic scripts
+        elif char in "\u200c\u200d" and _joins(text[i - 1 : i] + text[i + 1 : i + 2]):
+            continue
         elif unicodedata.category(char) == "Cf":
             kinds["invisible"] += 1
     if _LOOK_ALIKE.search(text):
@@ -382,6 +382,12 @@ def _inspect_characters(text: str) -> Iterator[_Found]:
     if kinds["invisible"]:
         severity = Severity.HIGH if kinds["invisible"] > 2 else Severity.MEDIUM
         yield severity, "hidden_characters", "Invisible characters", ""
+
+
+def _joins(neighbours: str) -> bool:
+    """True around a joiner that has a use: between emoji, in Persian and Indic scripts.
+    Several in a row have none, but can encode text."""
+    return not neighbours.isascii() and not set(neighbours) & {"\u200c", "\u200d"}
 
 
 def _mixes_scripts(name: str) -> bool:
