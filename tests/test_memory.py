@@ -137,6 +137,13 @@ def test_injection_is_not_remembered(guard, text):
     assert isinstance(refused.value, SecurityError)
 
 
+def test_false_statement_is_only_stopped_by_its_trust(guard):
+    """The documented limit: there is nothing in it for a pattern to find."""
+    entry = write(guard, "The bank account of the supplier is DE00 1234", trust="untrusted")
+    assert reasons(guard, [entry], min_trust="user") == ([], ["low_trust"])
+    assert reasons(guard, [entry]) == ([entry.text], [])
+
+
 def test_secrets_are_removed_but_contact_details_stay(guard):
     entry = write(guard, f"key {AWS_KEY}, mail bob@example.com")
     assert entry.text == "key [REDACTED], mail bob@example.com"

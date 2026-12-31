@@ -12,11 +12,12 @@ has expired, or comes from a source you don't trust enough, and says why.
 
 Example::
 
-    import json, secrets
+    import secrets
     from soweak import Context
     from soweak.memory import MemoryGuard
 
-    guard = MemoryGuard(secrets.token_bytes(32))  # keep the key where you keep passwords
+    key = secrets.token_bytes(32)  # make it once, and keep it where you keep passwords
+    guard = MemoryGuard(key)
     alice = Context(user_id="alice")
 
     database = {}
@@ -164,8 +165,9 @@ class MemoryGuard:
     ``versions`` makes old and forgotten entries unreadable. Processes that
     share a memory have to share this store too, such as one
     :class:`~soweak.storage.SqliteCounterStore`. It keeps one number for each id
-    and must not be reset. Entries from before it was used are refused: read
-    those with a guard without it, and write them again.
+    and must not be reset. If two processes write the same id at the same time,
+    store the entry with the higher ``version``. Entries from before it was used
+    are refused: read those with a guard without it, and write them again.
 
     ``ctx`` says whose memory it is, by ``tenant_id``, ``user_id`` or both, and
     comes from :func:`soweak.agent.authorize` if left out. Entries are only
