@@ -109,6 +109,14 @@ from soweak.grounding import (
     CitationRequiredDetector,
     GroundingDetector,
 )
+from soweak.limits import (
+    KillSwitch,
+    KillSwitchEnforcer,
+    StepLimit,
+    ToolRule,
+    ToolRuleDetector,
+    pipeline_tool,
+)
 from soweak.mcp import McpGuard, ToolChanges, pin_tools, scan_tools, verify_tools
 from soweak.memory import MemoryEntry, MemoryGuard, MemoryRefused
 from soweak.messages import MessageRefused, MessageSigner, MessageVerifier, SignedMessage
@@ -193,6 +201,13 @@ __all__ = [
     "FlowViolation",
     "ToolFlow",
     "flow_tool",
+    # Limits for agents, and a stop
+    "KillSwitch",
+    "KillSwitchEnforcer",
+    "StepLimit",
+    "ToolRule",
+    "ToolRuleDetector",
+    "pipeline_tool",
     # MCP
     "McpGuard",
     "ToolChanges",

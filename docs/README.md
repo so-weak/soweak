@@ -10,6 +10,8 @@ says what the control doesn't do.
 | [Getting started](getting-started.md) | How do I install it, write a first policy and read the result? |
 | [LLM clients](llm-clients.md) | How do I guard OpenAI, Anthropic, Google or LangChain calls, and streams? |
 | [Tools and agents](tools-and-agents.md) | How do I limit what an agent can do, even when it was tricked? |
+| [Limits for agents](agent-limits.md) | How do I cap what a tool may be asked, end a run that loops, and stop an agent at once? |
+| [Fetching URLs](fetching-urls.md) | How do I let a model open web pages without opening my network? |
 | [Links and images](links.md) | How do I stop a reply from leaking data through a URL? |
 | [MCP servers](mcp.md) | Can I trust the tools of an MCP server, and did they change? |
 | [Memory and messages](memory-and-messages.md) | How do I keep an agent's memory, and messages between agents, from being forged? |
