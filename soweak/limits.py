@@ -264,7 +264,7 @@ class ToolRule:
     it isn't, unless its name, or one inside it, looks like a listed one.
 
     With ``args=None`` the arguments aren't checked, and with ``{}`` the tool
-    takes none.
+    takes none. The input of a tool that takes plain text is called ``_raw``.
 
     ``max_calls``: how many calls one session (``ctx.session_id``) may make.
     """
@@ -294,7 +294,8 @@ class ToolRule:
             return
         if arguments == {"_raw": ""}:  # what some models send for a tool without arguments
             arguments = {}
-        if not isinstance(arguments, Mapping):
+        # "_raw" is what an adapter makes of arguments that are no JSON.
+        if not isinstance(arguments, Mapping) or "_raw" in arguments.keys() - checks.keys():
             yield "", "can't be read"
             return
         for name, check in checks.items():

@@ -10,6 +10,7 @@ import re
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from decimal import Decimal
 
 import pytest
@@ -19,6 +20,8 @@ from soweak import (
     BlockEnforcer,
     Boundary,
     Context,
+    Decision,
+    Enforcer,
     InMemoryAuditLog,
     Payload,
     Pipeline,
@@ -467,6 +470,17 @@ def test_calls_as_the_adapters_pass_them_on(arguments):
     assert Guard(pipeline).run(tool_call("refund", '{"amount": 5.0}'), Context())
 
 
+def test_arguments_that_are_no_json():
+    text = '{"amount": 500'
+    optional = {"amount": {"max": 100, "optional": True}}
+    with pytest.raises(SecurityError):
+        Guard(rules(ToolRule("t", optional, other_args=True))).run(tool_call("t", text), Context())
+    plain = rules(ToolRule("t", {"_raw": {"matches": "[a-z]+"}}))
+    assert Guard(plain).run(tool_call("t", "hello"), Context()) == "hello"
+    with pytest.raises(SecurityError):
+        Guard(plain).run(tool_call("t", "hello; ls"), Context())
+
+
 @pytest.mark.parametrize("nothing", ["", "{}", {}])
 def test_a_tool_without_arguments(nothing):
     Guard(rules(ToolRule("ping", {}))).run(tool_call("ping", nothing), Context())
@@ -511,6 +525,27 @@ def test_pipeline_tool_checks_what_the_function_gets():
         refund()
     assert ran == [(5, "USD")]
     assert (refund.__name__, refund.__doc__) == ("refund", "Pay back.")
+
+
+def test_pipeline_tool_checks_the_defaults_too():
+    @pipeline_tool(rules(REFUND))
+    def refund(amount=50, currency="USD"):
+        return amount
+
+    assert refund() == 50
+
+
+class ChangesTheTextOnly(Enforcer):
+    name = "odd"
+
+    def decide(self, payload, signals, ctx):
+        return Decision.transform(replace(payload, text="something else"))
+
+
+def test_pipeline_tool_refuses_a_change_it_can_not_pass_on():
+    policy = PolicyBuilder().on_tool_call().enforce(ChangesTheTextOnly()).build()
+    with pytest.raises(SecurityError, match="rewrote"):
+        pipeline_tool(Pipeline(policy))(lambda x: x)(1)
 
 
 def test_pipeline_tool_with_guarded_tool():

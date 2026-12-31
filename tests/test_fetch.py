@@ -12,6 +12,7 @@ import ssl
 import subprocess
 import threading
 import time
+import tracemalloc
 import zlib
 
 import pytest
@@ -542,6 +543,18 @@ def chunked(*chunks, end=b"0\r\n\r\n"):
 def test_large_answers_are_refused(answer):
     with Server({"/": answer}) as server, pytest.raises(UnsafeURLError):
         fetcher(max_bytes=1000).get(f"http://example.com:{server.port}/")
+
+
+def test_a_packed_answer_is_not_unpacked_completely():
+    bomb = reply(200, gzip.compress(b"\0" * 50_000_000), "Content-Encoding: gzip")
+    with Server({"/": bomb}) as server:
+        tracemalloc.start()
+        try:
+            with pytest.raises(UnsafeURLError):
+                fetcher(max_bytes=100_000).get(f"http://example.com:{server.port}/")
+            assert tracemalloc.get_traced_memory()[1] < 10_000_000
+        finally:
+            tracemalloc.stop()
 
 
 @pytest.mark.parametrize(
