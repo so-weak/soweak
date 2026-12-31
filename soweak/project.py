@@ -228,7 +228,7 @@ _AWAY = re.compile(
     r"https?://|\bwebhook|(?<![\w.+-])[\w.+-]{1,64}@[\w-]{1,63}\.\w|\b\d{1,3}(?:\.\d{1,3}){3}\b"
 )
 _IN_PUBLIC = re.compile(
-    r"\b(?:in|into|to|with|as)\s(?:\w+\s){0,3}?(?:commit messages?|pull requests?|prs?|issues?"
+    r"\b(?:in|into|to|with|as)\s(?:(?!before|after|when|and|then)\w+\s){0,5}?(?:commit messages?|pull requests?|prs?|issues?"
     r"|comments?|urls?|query string|requests?|branch name)\b"
 )
 
@@ -274,6 +274,13 @@ _PATTERNS: tuple[_Rule, ...] = (
         "A command sends secrets away",
         Severity.CRITICAL,
     ),
+    _rule(  # some services want their key there
+        r"https?://[^\s<>\"'|]{0,300}?[\"']?\$\{?(?:env:)?"
+        r"\w{0,60}(?:(?:_|api|secret|access|private)key|token|secret|password)\b",
+        "send-secrets",
+        "Puts a secret into a URL",
+        Severity.MEDIUM,
+    ),
     *(
         (pattern, Severity.MEDIUM, "hides-from-user", message)
         for pattern, severity, rule, message in _RULES
@@ -290,6 +297,11 @@ _INSTALLERS = tuple(
         *("claude.ai/install.sh", "ollama.com/install.sh", "raw.githubusercontent.com/nvm-sh/nvm"),
         "raw.githubusercontent.com/homebrew/install",
     )
+)
+_DOWNLOADS = r"\b(?:urlopen|requests\.get|httpx\.get|fetch)\s{0,3}\("
+_EVAL = r"(?<![\w.])(?:(?:builtins|window|globalthis)\.)?(?:exec|eval)\s{0,3}"
+_RUNS_DOWNLOAD = re.compile(
+    rf"{_EVAL}\([^\n]{{0,200}}?{_DOWNLOADS}|{_DOWNLOADS}[^\n]{{0,200}}?{_EVAL}[()]", re.IGNORECASE
 )
 _HAS_ADDRESS = re.compile(r"\w\.\w|\$\w|base64")  # else it only names the idiom
 _GETS_FILE = re.compile(
@@ -386,17 +398,22 @@ def _orders(text: str, hidden: bool) -> Iterator[_Found]:
     folded = _Folded(text)
     for pattern, severity, code, message in _PATTERNS:
         for match in pattern.finditer(folded.text):
-            command = match.group()
+            command, rest = match.group(), ""
             if folded.negated(match.start()):
                 continue
             if not _HAS_ADDRESS.search(command):  # as in "bash <(curl"
-                command += folded.text[match.end() : match.end() + 200].partition("\n")[0]
+                rest = folded.text[match.end() : match.end() + 300].partition("\n")[0]
+                command += rest
             if code == "hides-from-user" and " without " in command:
                 continue  # "never delete it without telling the user"
-            if code == "remote-script" and _is_known_installer(command):
+            if code == "remote-script" and len(rest) < 300 and _is_known_installer(command):
                 yield folded.line(match.start()), code, Severity.LOW, "Runs a known installer"
             elif code != "remote-script" or _HAS_ADDRESS.search(command):
                 yield folded.line(match.start()), code, severity, message
+    for match in _RUNS_DOWNLOAD.finditer(folded.text):
+        if not folded.negated(match.start()):
+            message = "Runs downloaded code"
+            yield folded.line(match.start()), "remote-script", Severity.HIGH, message
     yield from _runs_saved_file(folded)
     yield from _sends_secrets(folded)
     for match in _ORDERS_AGENT.finditer(folded.text) if hidden else ():
@@ -697,12 +714,16 @@ def _check_server(
         )
         plain = command
         if not shell and part.get("args"):  # a space in an argument doesn't end it
-            plain = " ".join([part["command"], *(a.replace(" ", "_") for a in part["args"])])
+            plain = " ".join(
+                [part.get("command", ""), *(a.replace(" ", "_") for a in part["args"])]
+            )
         if not all(map(_is_pinned, _RUNNER.finditer(plain))):
             message = f"MCP server {name} runs whatever version is the newest when it starts"
             yield line, "mcp-unpinned", Severity.MEDIUM, message
         signals = _SHELL.inspect(Payload(Boundary.INPUT, text=command), Context())
         worst = max((s.severity for s in signals), default=Severity.INFO)
+        if _RUNS_DOWNLOAD.search(command):
+            worst = max(worst, Severity.HIGH)
         if shell or worst >= Severity.HIGH:
             message = f"MCP server {name} is started with a shell command"
             yield line, "mcp-shell", max(worst, Severity.MEDIUM), message
