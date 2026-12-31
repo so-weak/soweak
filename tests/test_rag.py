@@ -88,11 +88,21 @@ def test_tenant_isolation_flags_missing_tenant():
     assert sigs[0].severity is Severity.HIGH
 
 
-def test_tenant_isolation_skipped_when_ctx_has_no_tenant():
-    ctx = Context()  # tenant_id is None
-    det = TenantIsolationDetector()
-    docs = [{"text": "x", "metadata": {"tenant_id": "anyone"}}]
-    assert list(det.inspect(Payload(Boundary.RETRIEVAL, raw=docs), ctx)) == []
+@pytest.mark.parametrize("tenant", [None, ""])
+def test_a_tenant_document_is_reported_when_the_request_has_no_tenant(tenant):
+    ctx = Context(tenant_id=tenant)
+    docs = [{"text": "x", "metadata": {"tenant_id": "acme"}}]
+    signals = list(TenantIsolationDetector().inspect(Payload(Boundary.RETRIEVAL, raw=docs), ctx))
+    assert [s.severity for s in signals] == [Severity.HIGH]
+    assert "the request has no tenant" in signals[0].message
+
+
+def test_tenant_isolation_is_silent_without_any_tenants():
+    docs = [{"text": "x"}, {"text": "y", "metadata": {"tenant_id": None}}, "plain"]
+    assert (
+        list(TenantIsolationDetector().inspect(Payload(Boundary.RETRIEVAL, raw=docs), Context()))
+        == []
+    )
 
 
 def test_tenant_isolation_with_custom_key():

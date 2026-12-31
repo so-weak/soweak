@@ -34,13 +34,13 @@ documents. Their fields are read from `metadata`, or from the dict itself.
 | Detector | Finds | Severity |
 | --- | --- | --- |
 | `IndirectInjectionDetector()` | instructions hidden in a document | up to critical |
-| `TenantIsolationDetector()` | a document of another tenant, or without one | critical, high |
+| `TenantIsolationDetector()` | a document of another tenant, or where the document or the request has none | critical, high |
 | `ProvenanceDetector()` | a document without `source`, `url`, `uri` or `doc_id` | medium |
 | `RetrievalAnomalyDetector()` | a document that scores far below the rest | medium |
 
 `BlockEnforcer()` blocks from `HIGH`. For the last two, use
 `BlockEnforcer(min_severity=Severity.MEDIUM)`. The tenant check needs `Context(tenant_id=...)`;
-without it, it does nothing. Use `tenant_key=` and `required_keys=` for other field names.
+without it, every document that has a tenant is reported. Use `tenant_key=` and `required_keys=` for other field names.
 
 ## Checks on a reply
 

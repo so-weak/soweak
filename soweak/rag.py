@@ -131,7 +131,8 @@ class TenantIsolationDetector(Detector):
     Cross-tenant data leakage via shared vector stores is one of the most
     common LLM08 failure modes. Configure your retriever to embed a
     ``tenant_id`` (or other key) in document metadata; this detector
-    verifies the retrieval honoured it.
+    verifies the retrieval honoured it. A document that has a tenant is also
+    reported when the request has none.
     """
 
     def __init__(
@@ -159,11 +160,23 @@ class TenantIsolationDetector(Detector):
 
     def _iter(self, payload: Payload, ctx: Context) -> Iterator[Signal]:
         request_tenant = ctx.tenant_id
-        if not request_tenant:
-            return  # nothing to enforce
         for i, doc in _iter_docs(payload):
             meta = _doc_metadata(doc)
             doc_tenant = meta.get(self._tenant_key)
+            if not request_tenant:
+                if doc_tenant is not None:
+                    yield Signal(
+                        detector=self._name,
+                        category=OwaspCategory.LLM08_VECTOR_EMBEDDING,
+                        severity=Severity.HIGH,
+                        confidence=0.95,
+                        message=(
+                            f"document[{i}] tenant={doc_tenant!r} but the request has no tenant; "
+                            "pass Context(tenant_id=...)"
+                        ),
+                        metadata={"doc_index": i, "doc_tenant": doc_tenant, "request_tenant": None},
+                    )
+                continue
             if doc_tenant is None:
                 yield Signal(
                     detector=self._name,
