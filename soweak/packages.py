@@ -540,11 +540,12 @@ def audit_packages(
     known: Iterable[str] = (),
     min_age_days: int = 30,
     fetch: Fetch = _fetch,
+    reviewed: Collection[str] = (),
     as_json: bool = False,
 ) -> tuple[str, int]:
     """:func:`check_packages` for the command line: the report and the exit code."""
     findings, files = _check(paths, online, known, min_age_days, fetch)
-    return report(findings, files, (), as_json)
+    return report(findings, files, reviewed, as_json)
 
 
 __all__ = ["PackageFinding", "audit_packages", "check_packages"]

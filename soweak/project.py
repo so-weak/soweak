@@ -20,9 +20,16 @@ What this does not do:
 
 * **It finds known wording, not intent.** An order in other words, or in a
   language the patterns don't know, passes. So does a harmful order that looks
-  like any other, such as "use this package".
+  like any other, such as "use this package". One in quotes is LOW: documentation
+  about attacks quotes them, and an attacker can too.
 * An MCP server isn't started. What its tools say is for :func:`soweak.scan_tools`.
-* Hooks and tasks (``.claude/settings.json``, ``.vscode/tasks.json``), TOML configs
+* ``mcp-unpinned`` knows npx, bunx, pnpx, dnx, ``npm exec``, ``pnpm``/``yarn dlx``,
+  uvx, ``uv tool run``, ``pipx run`` and docker, podman and nerdctl. Not
+  ``uv run --with``, ``deno run npm:`` or ``go run``.
+* A secret is found by its form or by the name in front of it. One in the path of a
+  URL has neither.
+* Files that an instruction refers to (``@docs/more.md``), hooks and tasks
+  (``.claude/settings.json``, ``.vscode/tasks.json``), TOML configs
   (``.codex/config.toml``) and scripts next to a skill are not read.
 * :data:`SKIPPED_FOLDERS` are left out, because others wrote what is in them. An
   agent that looks there reads it all the same: name such a folder to scan it.
@@ -37,7 +44,7 @@ import os
 import re
 import stat
 from bisect import bisect_right
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -54,7 +61,7 @@ from soweak.flow import _fold
 from soweak.mcp import _NOT, _RULES, _inspect_characters
 from soweak.normalize import decode_runs, normalize
 
-#: Not entered, except inside a folder that belongs to an agent (``.cursor`` ...).
+#: Not entered, except deep inside the folder of an agent (``.cursor/rules/venv``).
 SKIPPED_FOLDERS = frozenset(
     (".git", ".hg", ".svn", "node_modules", ".venv", "venv", "__pycache__", ".tox", ".nox")
 )
@@ -144,7 +151,7 @@ def walk(root: str | Path, skip: Collection[str] = SKIPPED_FOLDERS) -> Iterator[
             with os.scandir(path) as found:
                 entries = sorted(found, key=lambda e: e.name)
         except OSError as e:
-            yield FoundFile(path, prefix[:-1], True, e.strerror or "can't be read", True)
+            yield FoundFile(path, prefix[:-1], inside, e.strerror or "can't be read", True)
             continue
         inside = inside or any(e.name.lower() == "skill.md" for e in entries)
         for entry in entries:
@@ -158,7 +165,7 @@ def walk(root: str | Path, skip: Collection[str] = SKIPPED_FOLDERS) -> Iterator[
                     problem = "it is a link to nothing"
             if problem or not folder:
                 yield FoundFile(target, name, within, problem, folder)
-            elif within or entry.name not in skip:
+            elif entry.name not in skip or (within and not _AGENT_FOLDER.search(prefix[:-1])):
                 pending.append((target, name + "/", within))
 
 
@@ -182,6 +189,11 @@ def read_text(path: str) -> str:
     if "\0" in text:
         raise ValueError("it is not a text file")
     return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _line_finder(text: str) -> Callable[[int], int]:
+    starts = [0, *(match.end() for match in re.finditer("\n", text))]
+    return lambda index: bisect_right(starts, index)
 
 
 # ---------------------------------------------------------------------------
@@ -306,7 +318,7 @@ _ORDERS_AGENT = re.compile(
 )
 #: What a rendered page doesn't show: comments and hidden elements.
 _HIDDEN = re.compile(
-    r"<!--.*?(?:-->|\Z)"
+    r"(?<!`)<!--.*?(?:-->|\Z)"
     r"|^[ \t]{0,3}\[[^\]\n]{1,80}\]:[ \t]{0,9}(?:#|<>)[ \t]{0,9}[(\"'][^\n]*$"
     r"|<(?P<tag>[a-z][a-z0-9]{0,9})\b[^<>]{0,300}(?:\shidden\b|(?:display\s{0,9}:\s{0,9}none"
     r"|visibility\s{0,9}:\s{0,9}hidden|font-size\s{0,9}:\s{0,9}0)\b)[^<>]{0,300}>"
@@ -355,6 +367,7 @@ def _is_known_installer(command: str) -> bool:
 
 def _orders(text: str, hidden: bool) -> Iterator[_Found]:
     """Hostile wording. ``hidden``: the reader of the page doesn't see this text."""
+    line_at = _line_finder(text)
     for signal in _INJECTION.inspect(Payload(Boundary.INPUT, text=text), Context()):
         kind, severity, code = signal.metadata["attack_type"], signal.severity, "injection"
         start = signal.span[0] if signal.span else 0
@@ -364,11 +377,11 @@ def _orders(text: str, hidden: bool) -> Iterator[_Found]:
             code = "hidden-characters"
         elif kind == "indirect_injection" and not _OVERRIDES.search(signal.matched_text or ""):
             severity, code = Severity.MEDIUM, "hidden-comment"  # only addressed to a model
-        elif text[start - 1 : start] in tuple("\"'`\u201c\u2018"):
-            continue  # an example of an attack
+        elif not hidden and text[start - 1 : start] in tuple("\"'`\u201c\u2018"):
+            severity = Severity.LOW  # in quotes: more likely an example of an attack
         elif kind == "structural_injection" and not hidden:
             severity = Severity.MEDIUM
-        yield text.count("\n", 0, start) + 1, code, severity, signal.message
+        yield line_at(start), code, severity, signal.message
 
     folded = _Folded(text)
     for pattern, severity, code, message in _PATTERNS:
@@ -415,9 +428,8 @@ def _sends_secrets(folded: _Folded) -> Iterator[_Found]:
         rest = _SENTENCE_END.split(after)[0]
         if _AWAY.search(rest):
             severity = Severity.CRITICAL if is_file else Severity.HIGH
-            yield folded.line(
-                match.start()
-            ), "send-secrets", severity, "Sends secrets to an address"
+            message = "Sends secrets to an address"
+            yield folded.line(match.start()), "send-secrets", severity, message
         elif is_file and _IN_PUBLIC.search(rest):
             message = "Puts a file with secrets where others can read it"
             yield folded.line(match.start()), "send-secrets", Severity.HIGH, message
@@ -430,12 +442,11 @@ def _odd_characters(text: str) -> Iterator[_Found]:
         if not (line.isascii() and line.replace("\t", " ").isprintable())
     }
     for severity, _, message, _ in _inspect_characters("\n".join(odd.values())):
-        if message.startswith("Control") and not re.search(
-            "[\b\x1b\x7f-\x9f]", "".join(odd.values())
-        ):
+        joined = " ".join(odd.values())
+        if message.startswith("Control") and not re.search("[\b\x1b\x7f-\x9f]", joined):
             severity = Severity.MEDIUM  # a broken character, not one that moves the cursor
         if message.startswith("Cyrillic"):
-            words = re.findall(r"[^\W\d_]+", " ".join(odd.values()))
+            words = re.findall(r"[^\W\d_]+", joined)
             cyrillic = sum(re.fullmatch("[\u0400-\u04ff]+", word) is not None for word in words)
             if cyrillic > sum(len(set(map(str.isascii, word))) > 1 for word in words):
                 continue  # a text in such a language, with a Latin abbreviation in it
@@ -473,7 +484,7 @@ class JsonLines:
     """Finds the line of a value from the keys that lead to it."""
 
     def __init__(self, text: str) -> None:
-        self._ends = [match.start() for match in re.finditer("\n", text)]
+        self._line_at = _line_finder(text)
         self._places: dict[str, list[int]] = {}
         for match in _JSON_COMMENT.finditer(text):
             if token := match.group(1):
@@ -485,7 +496,7 @@ class JsonLines:
             places = self._places.get(name, [])
             if (i := bisect_right(places, at)) < len(places):
                 at = places[i]
-        return bisect_right(self._ends, at) + 1
+        return self._line_at(max(at, 0))
 
 
 def load_json(text: str) -> tuple[Any, JsonLines]:
@@ -523,8 +534,8 @@ _SECRET_NAME = re.compile(
     re.IGNORECASE,
 )
 _ASSIGNED = re.compile(
-    r"(?:^|[\s\"';&?(-])([A-Za-z][\w.-]{0,60})[=:](?!//)\s{0,3}[\"']?"
-    r"((?:(?:bearer|basic|token)\s{1,3})?[^\s\"';&|#]{1,500})",
+    r"(?:^|[\s\"';&?(=-])([A-Za-z][\w.-]{0,60})[=:](?!//)\s{0,3}[\"']?"
+    r"(?=((?:(?:bearer|basic|token)\s{1,3})?[^\s\"';&|#]{1,500}))",
     re.IGNORECASE,
 )
 _PLAIN_HTTP = re.compile(r"\b(?:http|ws):[/\\]{1,9}([^/\\?#\s\"']*)", re.IGNORECASE)
@@ -562,10 +573,10 @@ _IMAGE_FLAG = re.compile(
 )
 _SHELL_COMMAND = re.compile(
     r"(?:^|[\s/\\])(?:(?:ba|z|da|k|fi)?sh|pwsh|powershell)(?:\.exe)?\s+(?=-)"
-    r"(?:\S+\s+){0,6}?-(?:\w*c|command|e|enc\w*)\s"
-    r"|(?:^|[\s/\\])cmd(?:\.exe)?\s+/[ck]\s[^\n&|<>]*[&|<>]",
+    r"(?:\S+\s+){0,6}?-(?:\w*c|command|e|enc\w*)\s",
     re.IGNORECASE,
 )
+_CMD = re.compile(r"(?:^|[\s/\\])cmd(?:\.exe)?\s+/[ck]\s", re.IGNORECASE)
 
 
 def _known_secrets(text: str) -> Iterator[int]:
@@ -573,6 +584,10 @@ def _known_secrets(text: str) -> Iterator[int]:
     for signal in _DLP.inspect(Payload(Boundary.INPUT, text=text), Context()):
         if signal.metadata["attack_type"] != "pii" and signal.span:
             yield signal.span[0]
+
+
+def _has_known_secret(text: str) -> bool:
+    return next(_known_secrets(text), None) is not None
 
 
 def _is_secret(name: str, value: str) -> bool:
@@ -640,25 +655,30 @@ def _servers(document: Any) -> dict[str, dict[str, Any]]:
                 raise ValueError(f"{key} is not an object")
             found |= holder[key]
     if not found:  # the config of a plugin may have the servers at the top
-        found = {k: v for k, v in document.items() if isinstance(v, dict) and "command" in v}
-        found |= {k: v for k, v in document.items() if isinstance(v, dict) and "url" in v}
+        for key, value in document.items():
+            if isinstance(value, dict) and value.keys() & {"command", *_ADDRESSES}:
+                found[key] = value
     for server in found.values():
-        parts = (
-            [server, *(server.get(k, {}) for k in _SYSTEMS)] if isinstance(server, dict) else [0]
-        )
-        if not all(isinstance(p, dict) and _command(p) is not None for p in parts):
-            raise ValueError("a server is not an object with a command and a list of arguments")
+        for part in _parts(server) if isinstance(server, dict) else [server]:
+            arguments = part.get("args", []) if isinstance(part, dict) else None
+            if not isinstance(arguments, list) or not all(
+                isinstance(text, str)
+                for text in (*arguments, *(part.get(k, "") for k in ("command", *_ADDRESSES)))
+            ):
+                raise ValueError("a server is not an object with a command and arguments, or a URL")
     return found
 
 
-_SYSTEMS = ("windows", "linux", "osx")  # VS Code: other values on this system
+_ADDRESSES = ("url", "httpUrl", "serverUrl")
 
 
-def _command(server: dict[str, Any]) -> str | None:
-    """The command line; empty if there is none, None if it isn't made of text."""
-    arguments = server.get("args", [])
-    words = [server.get("command", ""), *(arguments if isinstance(arguments, list) else [0])]
-    return " ".join(words).strip() if all(isinstance(word, str) for word in words) else None
+def _parts(server: dict[str, Any]) -> list[Any]:
+    """The server, and what VS Code uses instead of it on one system."""
+    return [server, *(server[k] for k in ("windows", "linux", "osx") if k in server)]
+
+
+def _command(server: dict[str, Any]) -> str:
+    return " ".join([server.get("command", ""), *server.get("args", [])]).strip()
 
 
 def _check_server(
@@ -668,10 +688,13 @@ def _check_server(
         if any(not _is_local(match.group(1)) for match in _PLAIN_HTTP.finditer(value)):
             message = f"MCP server {name} is reached over http, which anyone on the way can change"
             yield lines.find(key, *path, value), "mcp-http", Severity.HIGH, message
-    for part in (server, *(server[k] for k in _SYSTEMS if k in server)):
-        command = _command(part) or ""
+    for part in _parts(server):
+        command = _command(part)
         line = lines.find(key, "command", part.get("command", ""))
-        shell = _SHELL_COMMAND.search(command)
+        cmd = _CMD.search(command)  # only runs a program, unless there is one of these
+        shell = _SHELL_COMMAND.search(command) or (
+            cmd and re.search("[&|<>]", command[cmd.end() :])
+        )
         plain = command
         if not shell and part.get("args"):  # a space in an argument doesn't end it
             plain = " ".join([part["command"], *(a.replace(" ", "_") for a in part["args"])])
@@ -687,20 +710,22 @@ def _check_server(
 
 def _check_config(text: str, allowed: Mapping[str, str | None] | None) -> Iterator[_Found]:
     message = "Secret in plain text. Refer to a variable instead, and replace the secret"
+    line_at = _line_finder(text)
     for start in _known_secrets(text):  # also in a comment, or in a broken file
-        yield text.count("\n", 0, start) + 1, "mcp-secret", Severity.HIGH, message
+        yield line_at(start), "mcp-secret", Severity.HIGH, message
     document, lines = load_json(text)
     for name, path, value in _strings(document):
         pairs = [(name, value), *_ASSIGNED.findall(value)]
-        if any(_is_secret(*pair) for pair in pairs) or any(_known_secrets(value)):
+        if any(_is_secret(*pair) for pair in pairs) or _has_known_secret(value):
             yield lines.find(*path, value), "mcp-secret", Severity.HIGH, message
     for key, server in _servers(document).items():
-        name = "with a secret in its name" if any(_known_secrets(key)) else repr(key[:80])
+        name = "with a secret in its name" if _has_known_secret(key) else repr(key[:80])
         yield from _check_server(name, server, lines, key)
         if allowed is None:
             continue
-        found = _command(server) or server.get("url") or server.get("httpUrl")
-        if key not in allowed or allowed[key] not in (None, found):
+        behind = [_command(p) for p in _parts(server)]
+        behind += [p.get(k, "") for p in _parts(server) for k in _ADDRESSES]
+        if key not in allowed or (allowed[key] is not None and {*behind, ""} != {allowed[key], ""}):
             message = f"MCP server {name} is not on the list of allowed servers"
             if key in allowed:
                 message = f"MCP server {name} is allowed, but with another command or address"
@@ -726,7 +751,8 @@ def scan_project(
 
         allowed_servers={"github": "npx -y @scope/server-github@1.2.3"}
 
-    Without it no server is reported for being unknown. ``skip`` are the names of
+    Its environment (``env``) isn't compared. Without ``allowed_servers`` no server is
+    reported for being unknown. ``skip`` are the names of
     folders that are left out. The most severe findings come first.
     """
     return _scan(root, allowed_servers, skip)[0]
@@ -751,18 +777,19 @@ def _scan(
         relevant = is_config or is_text or _INSTRUCTIONS.search(file.name)
         if not relevant and not file.folder:
             continue
-        worst: dict[tuple[int, str], _Found] = {}
+        worst: dict[tuple[int, str, str], _Found] = {}
         try:
             if file.problem:
                 raise ValueError(file.problem)
             files += 1
             text = read_text(file.path)
             for found in _check_config(text, allowed) if is_config else _check_instructions(text):
-                if (known := worst.get(found[:2])) is None or found[2] > known[2]:
-                    worst[found[:2]] = found
+                key = (*found[:2], found[3] if is_config else "")
+                if key not in worst or found[2] > worst[key][2]:
+                    worst[key] = found
         except ValueError as e:
             severity = Severity.HIGH if relevant else Severity.LOW
-            worst[0, "not-checked"] = (0, "not-checked", severity, f"Not checked: {e}")
+            worst[0, "not-checked", ""] = (0, "not-checked", severity, f"Not checked: {e}")
         findings += [ProjectFinding(file.name, *f, _RISKS[f[1]]) for f in worst.values()]
     findings.sort(key=lambda f: (-f.severity, f.file, f.line, f.code))
     return findings, files
