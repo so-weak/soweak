@@ -84,7 +84,7 @@ release notes only.
 | -------- | ------------------ |
 | 3.13.x   | ✅                 |
 | 3.12.x   | ✅                 |
-| 3.0–3.10 | Backports on request |
+| 3.0–3.11 | Backports on request |
 | < 3.0    | ❌                 |
 
 ## What you'll get
