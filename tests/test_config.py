@@ -346,6 +346,7 @@ def test_default_registry_covers_every_builtin_detector():
         "pattern_match",
         "markdown_links",
         "flow",
+        "tool_rules",
     }
     assert expected.issubset(DEFAULT_DETECTOR_REGISTRY.keys())
 
@@ -354,10 +355,12 @@ def test_default_enforcer_registry():
     assert set(DEFAULT_ENFORCER_REGISTRY) == {
         "block",
         "html_sanitizer",
+        "kill_switch",
         "link_guard",
         "log_only",
         "rate_limit",
         "redact",
+        "step_limit",
         "threshold",
     }
 

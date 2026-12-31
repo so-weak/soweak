@@ -82,6 +82,7 @@ Options in brackets can be left out.
 | `canary` | `tokens`, [`severity`] | [Output](retrieval-and-output.md) |
 | `markdown_links` | `hosts`, [`schemes`, `images_only`] | [Links](links.md) |
 | `flow` | `tools`, [`unknown`] | [Tools](tools-and-agents.md) |
+| `tool_rules` | `tools`, [`refuse_unlisted`, `window_seconds`] | [Limits](agent-limits.md#in-a-policy-file) |
 | `indirect_injection` | | [Retrieval](retrieval-and-output.md) |
 | `tenant_isolation` | [`tenant_key`] | [Retrieval](retrieval-and-output.md) |
 | `provenance` | [`required_keys`] | [Retrieval](retrieval-and-output.md) |
@@ -131,6 +132,8 @@ rules:
 | `link_guard` | `hosts`, [`schemes`, `images_only`] |
 | `html_sanitizer` | [`allowed_tags`] |
 | `rate_limit` | `requests_per_minute`, [`scope_attr`, `window_seconds`] |
+| `step_limit` | `max_steps`, [`max_depth`, `max_repeats`, `window_seconds`] |
+| `kill_switch` | `path`, `agent` |
 
 Budgets, classifiers and approval handlers need a Python object, so they have no type. Add your own
 types with `detector_registry=` and `enforcer_registry=`: see [extending](extending.md#in-a-policy-file).

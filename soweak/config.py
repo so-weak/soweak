@@ -85,6 +85,7 @@ from soweak.enforcers import (
 )
 from soweak.flow import FlowDetector, ToolFlow
 from soweak.grounding import CitationRequiredDetector, GroundingDetector
+from soweak.limits import StepLimit, kill_switch_from_spec, tool_rules_from_spec
 from soweak.output import URLAllowlist, html_sanitizer_enforcer
 from soweak.rag import (
     IndirectInjectionDetector,
@@ -268,6 +269,7 @@ DEFAULT_DETECTOR_REGISTRY: dict[str, DetectorFactory] = {
     "markdown_links": from_spec(_make_markdown_links, lists=["hosts", "schemes"]),
     # Tool calls (LLM06)
     "flow": from_spec(_make_flow),
+    "tool_rules": from_spec(tool_rules_from_spec),
     # Generic
     "pattern_match": from_spec(_make_pattern_match),
 }
@@ -314,6 +316,8 @@ DEFAULT_ENFORCER_REGISTRY: dict[str, EnforcerFactory] = {
     "html_sanitizer": from_spec(html_sanitizer_enforcer, lists=["allowed_tags"]),
     "link_guard": from_spec(_make_link_guard, lists=["hosts", "schemes"]),
     "rate_limit": from_spec(_make_rate_limit),
+    "step_limit": from_spec(StepLimit),
+    "kill_switch": from_spec(kill_switch_from_spec),
 }
 
 

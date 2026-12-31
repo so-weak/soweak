@@ -39,7 +39,6 @@ What this does not do:
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import functools
 import hashlib
@@ -50,7 +49,6 @@ import logging
 import math
 import os
 import re
-import sqlite3
 import time
 import unicodedata
 import uuid
@@ -409,6 +407,8 @@ class ToolRuleDetector(Detector):
     async def ainspect(self, payload: Payload, ctx: Context) -> list[Signal]:
         if isinstance(self._store, IN_MEMORY_STORES):
             return self.inspect(payload, ctx)
+        import asyncio
+
         return await asyncio.to_thread(self.inspect, payload, ctx)
 
     def _signal(
@@ -588,6 +588,8 @@ class StepLimit(Enforcer):
     async def adecide(self, payload: Payload, signals: list[Signal], ctx: Context) -> Decision:
         if isinstance(self._store, IN_MEMORY_STORES):
             return self.decide(payload, signals, ctx)
+        import asyncio
+
         return await asyncio.to_thread(self.decide, payload, signals, ctx)
 
     def _reason(self, payload: Payload, ctx: Context) -> str:
@@ -813,6 +815,8 @@ class KillSwitchEnforcer(Enforcer):
     async def adecide(self, payload: Payload, signals: list[Signal], ctx: Context) -> Decision:
         if isinstance(self._switch.store, IN_MEMORY_STORES):
             return self.decide(payload, signals, ctx)
+        import asyncio
+
         return await asyncio.to_thread(self.decide, payload, signals, ctx)
 
 
@@ -830,6 +834,8 @@ def tool_rules_from_spec(*, tools: Mapping[str, Any], **options: Any) -> ToolRul
 
 def kill_switch_from_spec(*, path: str, agent: str, **options: Any) -> KillSwitchEnforcer:
     """``kill_switch`` in a policy file: ``path`` is the SQLite file an operator writes to."""
+    import sqlite3
+
     try:
         store = SqliteCounterStore(path)
     except sqlite3.Error as e:
