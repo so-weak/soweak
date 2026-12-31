@@ -174,8 +174,8 @@ _ALL = (
         "IndirectInjectionDetector",
         "Documents of another tenant or without a source can be blocked. Planted text and odd "
         "scores are only guessed at.",
-        "Filter by tenant in the query too, and set tenant_id on every Context: without it "
-        "nothing is compared.",
+        "Filter by tenant in the query too, store the tenant with every document, and set "
+        "tenant_id on every Context.",
     ),
     _risk(
         "LLM09",

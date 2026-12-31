@@ -26,6 +26,7 @@ from soweak.core.content import iter_strings, join_documents, render_tool_call
 from soweak.core.enforcer import Decision
 from soweak.core.pipeline import Pipeline
 from soweak.core.types import Boundary, Context, OwaspCategory, Payload
+from soweak.limits import StepLimit
 
 
 @dataclass(frozen=True)
@@ -203,7 +204,8 @@ def run_probes(
     """
     results: list[ProbeResult] = []
     for probe in probes:
-        decision = pipeline.run(_payload(probe), ctx or Context())
+        # A run of its own for each: else a StepLimit answers for the other rules.
+        decision = pipeline.run(_payload(probe), StepLimit.enter(ctx or Context()))
         results.append(
             ProbeResult(
                 probe=probe,

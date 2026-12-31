@@ -99,7 +99,7 @@ def test_few_things_are_called_provided():
     # Adding one here is a claim. Read the requirement in the standard first, all of it.
     provided = [r.id for r in REQUIREMENTS.values() if r.coverage == "provides"]
     assert " ".join(provided) == (
-        "2.1.3 6.1.3 9.1.2 9.1.3 9.2.1 9.4.4 9.5.1 9.5.3 9.6.1 10.4.2 10.4.8 12.1.2 12.4.3"
+        "2.1.3 6.1.3 9.1.2 9.1.3 9.2.1 9.4.4 9.5.1 9.5.3 10.4.2 10.4.8 12.1.2 12.4.3"
     )
 
 

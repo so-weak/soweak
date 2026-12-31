@@ -1338,6 +1338,14 @@ _OUTPUT_SHELL_PATTERNS: tuple[Pattern, ...] = (
         confidence=0.85,
         attack_type="shell_reverse_shell",
     ),
+    Pattern(
+        regex=r"[<>]&?\s{0,9}/dev/(?:tcp|udp)/[\w.:\-]{1,253}/\w{1,32}",
+        severity=Severity.CRITICAL,
+        description="Shell connected to a network address",
+        needs=("/dev/tcp/", "/dev/udp/"),
+        confidence=0.9,
+        attack_type="shell_reverse_shell",
+    ),
 )
 
 OUTPUT_SHELL_PACK = PatternPack(

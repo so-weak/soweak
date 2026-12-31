@@ -100,7 +100,7 @@ _COVERED = """
 9.5.4 2 ~ soweak.detectors.input_dlp_detector RedactEnforcer soweak.project.scan_project | Masks known formats in what the model reads, and reports secrets that MCP configs have in plain text.
 9.5.5 2 ~ MessageVerifier | Accepts messages only from the senders that you list. What each of them may ask for is yours to check.
 9.5.6 3 ~ guarded_tool | Compares the scopes at every call with those in the Context. Keeping the Context up to date is yours.
-9.6.1 1 + KillSwitch KillSwitchEnforcer | Refuses new requests and answers, and ends a stream at its next piece. A request that is already running isn't cancelled at the provider.
+9.6.1 1 ~ KillSwitch KillSwitchEnforcer | Refuses new requests and answers, and ends a stream at its next piece. A request that is already running isn't cancelled at the provider.
 9.6.2 2 ~ guarded_tool | Without a yes the function doesn't run. The time limit has to be in your handler.
 9.6.3 3 ~ KillSwitch | Can be used from a shell, through a file. Keep that file where the agent can't write.
 10.1.2 2 ~ soweak.project.scan_project McpGuard | Reports servers in a repository that aren't on your list. It doesn't keep a client from connecting to one.

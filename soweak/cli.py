@@ -11,18 +11,20 @@ Subcommands:
   ``soweak audit policy``   lint a soweak Policy for misconfigurations
   ``soweak audit mcp``      check and pin the tools of an MCP server (LLM03)
   ``soweak redteam``        replay the OWASP probe corpus, report coverage
+  ``soweak test``           attack your own policy, tools and MCP lock
+  ``soweak aisvs``          what soweak has for each OWASP AISVS requirement
 
 The default policy applied to ``scan`` is suitable for ad-hoc auditing of
 prompts. For production use, define your own Policy in code and call
 ``pipeline.run`` from your application.
 
-``scan``, ``redteam`` and ``audit policy`` accept your own policy, either as a
+``scan``, ``redteam``, ``test`` and ``audit policy`` accept your own policy, either as a
 ``.yaml`` / ``.yml`` / ``.json`` file or as ``MODULE:ATTR`` (a Policy, or a
 callable returning one). Modules are also looked up in the working directory.
 
 Exit codes: 0 when the check passes, 1 when it fails (input not allowed,
-mismatch, package flagged, canary failed, lint error, red-team rate below
-``--fail-under``), 2 when it could not run (bad arguments, unreadable file).
+mismatch, package flagged, canary failed, lint error, red-team or self-test rate
+below ``--fail-under``, a miss in a ``--require`` risk), 2 when it could not run (bad arguments, unreadable file).
 """
 
 from __future__ import annotations
@@ -405,6 +407,43 @@ def _cmd_redteam(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_test(args: argparse.Namespace) -> int:
+    """Attack a policy with a fixed set of texts and controls; report by OWASP risk."""
+    from soweak.selftest import run_selftest
+
+    pipeline = Pipeline(_load_policy(args.policy)) if args.policy else _default_pipeline()
+    tools = _import_attr(args.tools, "--tools must be MODULE:ATTR") if args.tools else ()
+    lock = None
+    if args.mcp_lock:
+        with _reading(args.mcp_lock):
+            lock = json.loads(Path(args.mcp_lock).read_text(encoding="utf-8"))
+    try:
+        result = run_selftest(
+            pipeline,
+            tools=tools,
+            mcp_lock=lock,
+            fail_under=args.fail_under,
+            require=args.require,
+        )
+    except Exception as e:  # the user's own detectors, stores and tools run in it
+        raise _CliError(f"the test could not run: {type(e).__name__}: {e}") from e
+    if args.junit:
+        with _reading(args.junit):
+            Path(args.junit).write_text(result.to_junit(), encoding="utf-8")
+    print(result.to_json() if args.json else result.to_text())
+    for problem in result.problems:
+        print(problem, file=sys.stderr)
+    return result.exit_code
+
+
+def _cmd_aisvs(args: argparse.Namespace) -> int:
+    """Print what soweak has for each requirement of the OWASP AISVS."""
+    from soweak.aisvs import aisvs_report
+
+    print(aisvs_report("json" if args.json else "markdown", level=args.level))
+    return 0
+
+
 def _cmd_audit_policy(args: argparse.Namespace) -> int:
     from soweak.audit_tools import lint_policy
 
@@ -645,6 +684,45 @@ def build_parser() -> argparse.ArgumentParser:
     )
     redteam.add_argument("--json", action="store_true", help="Emit JSON output")
     redteam.set_defaults(func=_cmd_redteam)
+
+    test = sub.add_parser("test", help="Attack your own policy; report what it misses by risk")
+    test.add_argument(
+        "policy",
+        nargs="?",
+        metavar="POLICY",
+        help="YAML/JSON policy file or MODULE:ATTR; default is the built-in policy",
+    )
+    test.add_argument(
+        "--tools",
+        metavar="MODULE:ATTR",
+        help="List or dict of the functions your agent may call, to see that each is guarded",
+    )
+    test.add_argument(
+        "--mcp-lock", metavar="FILE", help="Lock file of your MCP client, from 'soweak audit mcp'"
+    )
+    test.add_argument(
+        "--fail-under",
+        type=_percentage,
+        metavar="PERCENT",
+        help="Exit 1 if fewer than PERCENT of the attacks are caught",
+    )
+    test.add_argument(
+        "--require",
+        action="append",
+        default=[],
+        metavar="RISK",
+        help="Exit 1 if this risk, such as LLM06, has a miss or no control (may be repeated)",
+    )
+    test.add_argument("--json", action="store_true", help="Emit JSON output")
+    test.add_argument("--junit", metavar="FILE", help="Also write the result as JUnit XML")
+    test.set_defaults(func=_cmd_test)
+
+    aisvs = sub.add_parser("aisvs", help="Checklist: what soweak has for each OWASP AISVS item")
+    aisvs.add_argument(
+        "--level", type=int, choices=(1, 2, 3), default=3, help="Highest level; default is 3"
+    )
+    aisvs.add_argument("--json", action="store_true", help="Emit JSON instead of Markdown")
+    aisvs.set_defaults(func=_cmd_aisvs)
 
     return p
 
