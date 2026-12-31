@@ -1,11 +1,49 @@
 # OWASP coverage
 
-The [OWASP Top 10 for LLM applications](https://genai.owasp.org/llm-top-10/) lists the main risks of
-an app that uses a language model. This page says what soweak has for each, and how far it goes.
+OWASP keeps three lists of the main risks of AI applications: for
+[apps with a language model](https://genai.owasp.org/llm-top-10/), for
+[agents](https://genai.owasp.org/resource/owasp-top-10-for-agentic-applications-for-2026/), and for
+[MCP servers](https://owasp.org/www-project-mcp-top-10/) (still a beta). This page says what soweak has for
+each risk, and what is left for you.
 
-**Holds** means that the control works whatever the text says, as long as calls go through it.
-**Finds** means that it recognises common cases and misses others. **Before you deploy** means a
-check in your build.
+- **Stops**: a control refuses the call whatever the text says, as long as calls go through it.
+- **Helps**: it stops one form of the attack, or recognises common cases and misses others.
+- **Your job**: the protection has to come from somewhere else. soweak has a small part at most.
+
+## Agents
+
+| Risk | soweak | With | Still yours |
+| --- | --- | --- | --- |
+| ASI01 Agent Goal Hijack | helps | [data-flow rules](tools-and-agents.md#what-a-conversation-has-read), [document checks](retrieval-and-output.md) | record what the agent reads |
+| ASI02 Tool Misuse and Exploitation | stops | [scopes, approvals](tools-and-agents.md), [argument rules](agent-limits.md) | a rule for every tool that changes something |
+| ASI03 Identity and Privilege Abuse | helps | [scopes per user](tools-and-agents.md) | logins, and short-lived credentials for each agent |
+| ASI04 Agentic Supply Chain Vulnerabilities | helps | [pinned MCP tools](mcp.md), [project scan](project-scan.md) | read tools before you pin them |
+| ASI05 Unexpected Code Execution (RCE) | helps | [approvals](tools-and-agents.md), [argument rules](agent-limits.md), shell patterns | a sandbox for generated code |
+| ASI06 Memory & Context Poisoning | helps | [`MemoryGuard`](memory-and-messages.md) | say truthfully where each text comes from |
+| ASI07 Insecure Inter-Agent Communication | helps | [signed messages](memory-and-messages.md#messages-between-agents) | one key for each pair of agents |
+| ASI08 Cascading Failures | helps | [step limits, kill switch](agent-limits.md), [budgets](budgets.md) | check results between agents |
+| ASI09 Human-Agent Trust Exploitation | your job | approvals show the real arguments | show the action, not the agent's summary |
+| ASI10 Rogue Agents | helps | [kill switch](agent-limits.md), [audit log](audit-log.md) | watch the log, decide who may stop what |
+
+## MCP
+
+| Risk | soweak | With | Still yours |
+| --- | --- | --- | --- |
+| MCP01 Token Mismanagement & Secret Exposure | helps | [removal of known key formats](getting-started.md), [project scan](project-scan.md) | a secret store, short-lived tokens |
+| MCP02 Privilege Escalation via Scope Creep | helps | [scopes](tools-and-agents.md), [pinned tools](mcp.md) | review what you granted |
+| MCP03 Tool Poisoning | helps | [`McpGuard`, pinned tools](mcp.md) | read the definitions before you pin them |
+| MCP04 Software Supply Chain Attacks & Dependency Tampering | helps | [package check, project scan](project-scan.md) | pinned hashes, a vulnerability scanner |
+| MCP05 Command Injection & Execution | helps | [`is_safe_sql`](retrieval-and-output.md#sql), [argument rules](agent-limits.md), shell patterns | never build a command from text |
+| MCP06 Intent Flow Subversion | helps | [data-flow rules](tools-and-agents.md#what-a-conversation-has-read), [`McpGuard`](mcp.md) | approval for steps that can't be undone |
+| MCP07 Insufficient Authentication & Authorization | your job | [scopes](tools-and-agents.md) on a server that you write | check the token of every request |
+| MCP08 Lack of Audit and Telemetry | helps | [audit log](audit-log.md) | keep it where the agent can't write |
+| MCP09 Shadow MCP Servers | your job | [project scan](project-scan.md) finds them in a repository | look for others in your network |
+| MCP10 Context Injection & Over-Sharing | helps | [tenant check](retrieval-and-output.md), [`MemoryGuard`](memory-and-messages.md) | one session and memory for each user |
+
+## Apps with a language model
+
+Here **holds** and **finds** say for each control whether it depends on recognising an attack.
+**Before you deploy** means a check in your build.
 
 | Risk | 2025 | 2026 | What soweak has | Kind |
 | --- | --- | --- | --- | --- |
@@ -25,6 +63,20 @@ check in your build.
 | | | | score outliers, hidden instructions | finds |
 | Improper output handling | LLM05 | LLM10 | [link allowlists](links.md), [HTML cleaning, SQL checks](retrieval-and-output.md) | holds, within their limits |
 | | | | HTML, SQL and shell patterns | finds |
+
+## In code, and for a review
+
+```python
+from soweak.risks import RISKS
+
+risk = RISKS["ASI06"]
+risk.title, risk.coverage.value  # -> ('Memory & Context Poisoning', 'soweak helps')
+```
+
+`risk.how` and `risk.your_job` say more. To see how your own policy does, run
+[`soweak test policy.yaml`](command-line.md#attack-your-own-setup). For a security review,
+`soweak aisvs` prints a checklist by requirement of the OWASP
+[AI Security Verification Standard](https://github.com/OWASP/AISVS) 1.01.
 
 ## Two sets of numbers
 

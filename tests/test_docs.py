@@ -20,6 +20,8 @@ from typing import Any
 
 import pytest
 
+from soweak.risks import RISKS, Coverage
+
 ROOT = Path(__file__).resolve().parent.parent
 GUIDES = sorted(f"docs/{path.name}" for path in (ROOT / "docs").glob("*.md"))
 DOCS = ("README.md", "MIGRATION.md", "CONTRIBUTING.md", "THREAT_MODEL.md", *GUIDES)
@@ -308,3 +310,11 @@ def test_security_error_is_a_top_level_name() -> None:
 
     assert soweak.SecurityError is SecurityError
     assert "SecurityError" in soweak.__all__
+
+
+def test_owasp_page_agrees_with_the_catalogue() -> None:
+    page = (ROOT / "docs/owasp-coverage.md").read_text(encoding="utf-8")
+    rows = re.findall(r"^\| ((?:ASI|MCP)\d\d) ([^|]+?) \| ([a-z ]+?) \|", page, re.M)
+    words = {Coverage.STOPS: "stops", Coverage.HELPS: "helps", Coverage.YOURS: "your job"}
+    catalogue = [r for r in RISKS.values() if not r.id.startswith("LLM")]
+    assert rows == [(r.id, r.title, words[r.coverage]) for r in catalogue]
