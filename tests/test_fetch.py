@@ -670,10 +670,16 @@ class Proxy:
             if b" 200 " in self.answer:
                 host, _, port = request.split()[1].decode().rpartition(":")
                 upstream = socket.create_connection((host.strip("[]"), int(port)))
-                threading.Thread(target=self._pump, args=(client, upstream), daemon=True).start()
-                threading.Thread(target=self._pump, args=(upstream, client), daemon=True).start()
+                threading.Thread(target=self._tunnel, args=(client, upstream), daemon=True).start()
             else:
                 client.close()
+
+    def _tunnel(self, client, upstream):
+        with client, upstream:
+            back = threading.Thread(target=self._pump, args=(upstream, client), daemon=True)
+            back.start()
+            self._pump(client, upstream)
+            back.join()
 
     @staticmethod
     def _pump(source, sink):
