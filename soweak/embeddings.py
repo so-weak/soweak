@@ -15,7 +15,6 @@ that turns a batch of strings into vectors. The bundled
 
 from __future__ import annotations
 
-import asyncio
 import math
 from collections.abc import Callable, Iterable, Iterator
 
@@ -146,6 +145,8 @@ class EmbeddingGroundingDetector(Detector):
         return self._iter(payload, ctx)
 
     async def ainspect(self, payload: Payload, ctx: Context) -> list[Signal]:
+        import asyncio
+
         return await asyncio.to_thread(lambda: list(self.inspect(payload, ctx)))
 
     def _iter(self, payload: Payload, ctx: Context) -> Iterator[Signal]:

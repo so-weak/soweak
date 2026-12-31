@@ -12,7 +12,6 @@ Sinks that hold OS resources implement context-manager protocol; call
 
 from __future__ import annotations
 
-import asyncio
 import contextlib
 import json
 import threading
@@ -126,6 +125,8 @@ class AuditLog(ABC):
         loop's default executor, so blocking I/O in ``record`` doesn't
         stall the loop. Override for native-async sinks.
         """
+        import asyncio
+
         await asyncio.get_running_loop().run_in_executor(None, self.record, event)
 
     def close(self) -> None:  # noqa: B027 - optional to override

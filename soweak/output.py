@@ -22,27 +22,17 @@ runs.
 from __future__ import annotations
 
 import html
+import importlib.util
 import re
 import urllib.parse
 from dataclasses import dataclass, field
 
 from soweak.enforcers import TransformEnforcer
 
-try:  # optional, via [output] extras
-    import bleach as _bleach  # type: ignore[import-not-found]
-
-    _HAS_BLEACH = True
-except ImportError:  # pragma: no cover
-    _bleach = None  # type: ignore[assignment]
-    _HAS_BLEACH = False
-
-try:  # optional, via [output] extras
-    import sqlparse as _sqlparse  # type: ignore[import-not-found]
-
-    _HAS_SQLPARSE = True
-except ImportError:  # pragma: no cover
-    _sqlparse = None  # type: ignore[assignment]
-    _HAS_SQLPARSE = False
+#: Optional, via the [output] extra. Imported at first use: bleach loads an HTML
+#: parser, asyncio and urllib.request.
+_HAS_BLEACH = importlib.util.find_spec("bleach") is not None
+_HAS_SQLPARSE = importlib.util.find_spec("sqlparse") is not None
 
 
 DEFAULT_ALLOWED_TAGS: frozenset[str] = frozenset(
@@ -266,7 +256,11 @@ def sanitize_html(
     attrs = DEFAULT_ALLOWED_ATTRS if allowed_attrs is None else allowed_attrs
     cleaned = _sanitize(_shorten_references(text), allowed_tags, attrs)
     if _HAS_BLEACH and cleaned.count("<") <= _BLEACH_MAX_TAGS:
-        cleaned = _bleach.clean(
+        try:
+            import bleach  # type: ignore[import-not-found,import-untyped]
+        except ImportError:  # present but broken: the result above is safe without it
+            return cleaned
+        cleaned = bleach.clean(
             cleaned,
             tags=list(allowed_tags),
             attributes={tag: list(names) for tag, names in attrs.items()},
@@ -489,8 +483,12 @@ def is_safe_sql(sql: str, allow_ddl: bool = False) -> bool:
         return False
     if _HAS_SQLPARSE:
         try:
-            types = {(s.get_type() or "UNKNOWN").upper() for s in _sqlparse.parse(sql)}
-        except (_sqlparse.exceptions.SQLParseError, RecursionError):
+            import sqlparse  # type: ignore[import-not-found,import-untyped]
+        except ImportError:  # present but broken: the checks above don't need it
+            return True
+        try:
+            types = {(s.get_type() or "UNKNOWN").upper() for s in sqlparse.parse(sql)}
+        except (sqlparse.exceptions.SQLParseError, RecursionError):
             return False  # too long or too deep for it to say
         # "UNKNOWN" includes comments, "(SELECT 1)" and GRANT, all judged above.
         return types <= allowed | {"UNKNOWN"}

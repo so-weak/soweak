@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "soweak"
-version = "3.12.0"
+version = "3.12.1"
 description = "Zero-dependency LLM security middleware for Python: prompt-injection and secret scanning, tool-call and data-flow control, MCP guarding, streaming redaction, budgets and audit logs for OpenAI, Anthropic, Google Gen AI and LangChain."
 readme = "README.md"
 license = "Apache-2.0"
@@ -142,7 +142,7 @@ docs = [
 
 [project.urls]
 Homepage = "https://github.com/so-weak/soweak"
-Documentation = "https://github.com/so-weak/soweak#readme"
+Documentation = "https://github.com/so-weak/soweak/blob/main/docs/README.md"
 Repository = "https://github.com/so-weak/soweak"
 Issues = "https://github.com/so-weak/soweak/issues"
 Changelog = "https://github.com/so-weak/soweak/blob/main/CHANGELOG.md"

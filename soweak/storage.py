@@ -28,12 +28,15 @@ across replicas or persist across restarts.
 from __future__ import annotations
 
 import logging
-import sqlite3
 import threading
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
 from types import TracebackType
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    import sqlite3
 
 _log = logging.getLogger(__name__)
 
@@ -51,6 +54,8 @@ def _open_sqlite(path: str) -> sqlite3.Connection:
     SQLite ignores the busy timeout while switching a file to WAL, so workers
     that start together get "database is locked" straight away. Retry that.
     """
+    import sqlite3
+
     deadline = time.monotonic() + _OPEN_TIMEOUT_SECONDS
     while True:
         conn = sqlite3.connect(path, check_same_thread=False, isolation_level=None)

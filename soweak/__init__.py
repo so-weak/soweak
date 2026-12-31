@@ -5,7 +5,7 @@ A library logger named ``"soweak"`` is created at import time and given a
 collect framework-level diagnostics (pattern compilation, store fallbacks,
 adapter import failures); silence with ``logging.getLogger("soweak").setLevel(logging.CRITICAL)``.
 
-See ``README.md`` for the guide and ``THREAT_MODEL.md`` for what soweak does and
+See ``docs/`` for the guides and ``THREAT_MODEL.md`` for what soweak does and
 does not defend against.
 
 Quick start::
@@ -110,6 +110,8 @@ from soweak.grounding import (
     GroundingDetector,
 )
 from soweak.mcp import McpGuard, ToolChanges, pin_tools, scan_tools, verify_tools
+from soweak.memory import MemoryEntry, MemoryGuard, MemoryRefused
+from soweak.messages import MessageRefused, MessageSigner, MessageVerifier, SignedMessage
 from soweak.ml import MLClassifierDetector
 from soweak.output import (
     URLAllowlist,
@@ -137,7 +139,7 @@ from soweak.streaming import RepetitionDetector
 # is silent (NullHandler) per library best practice.
 _logging.getLogger(__name__).addHandler(_logging.NullHandler())
 
-__version__ = "3.12.0"
+__version__ = "3.12.1"
 
 __all__ = [
     # version
@@ -197,6 +199,14 @@ __all__ = [
     "pin_tools",
     "scan_tools",
     "verify_tools",
+    # Memory of an agent, and messages between agents
+    "MemoryEntry",
+    "MemoryGuard",
+    "MemoryRefused",
+    "MessageRefused",
+    "MessageSigner",
+    "MessageVerifier",
+    "SignedMessage",
     # budgets & rate limits (LLM10)
     "Budget",
     "BudgetEnforcer",

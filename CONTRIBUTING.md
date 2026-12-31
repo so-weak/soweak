@@ -224,7 +224,8 @@ Callers can pin with `pack.require_version("1.1")`.
 * Update `THREAT_MODEL.md` if your defense changes the in-scope /
   out-of-scope boundary.
 * Update `MIGRATION.md` if you introduce a backward-incompatible change.
-* Update the relevant README section for any new public API.
+* Update the matching guide in `docs/` for any new public name, command or policy
+  type; the README only links there.
   `tests/test_docs.py` checks the Python samples, and runs those whose
   comments show a result (`# -> value`).
 

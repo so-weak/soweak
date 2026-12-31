@@ -4,6 +4,25 @@ All notable changes to soweak are documented here. The project adheres to
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and the format of
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [3.12.1] — 2026-12-31
+
+New documentation and a faster import. Nothing you call has changed.
+
+### Changed
+
+- **The README is one page now**, with one short guide per topic in
+  [`docs/`](docs/README.md). Tests run the samples and check that every public
+  name, policy type and command is documented.
+- **`import soweak` takes a third to a half less time.** `bleach`, `sqlparse`, `sqlite3`
+  and `asyncio` load when a feature needs them, not at import.
+- CI fails if the wheel grows beyond 300 KB (it has about 185 KB) or requires
+  another package.
+
+### Fixed
+
+- The threat model listed `ProvenanceDetector` as enforced. Its signals are
+  `MEDIUM`, so a plain `BlockEnforcer()` only warns about them.
+
 ## [3.12.0] — 2026-12-30
 
 A security release. A review found that several documented defenses did not
