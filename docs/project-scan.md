@@ -94,11 +94,14 @@ folder = Path(tempfile.mkdtemp())  # stands in for a repository
 ## Limits
 
 - **It finds known wording, not intent.** An order in other words passes, and so does one that looks
-  like any other, such as "use this package". Read what a stranger's repository tells your agent.
+  like any other, such as "use this package". An order in quotes is only `low`, because
+  documentation quotes attacks. Read what a stranger's repository tells your agent.
 - No MCP server is started. What its tools say is for [`soweak audit mcp`](mcp.md#pin-the-tools).
 - Hooks and tasks (`.claude/settings.json`, `.vscode/tasks.json`), TOML configs
-  (`.codex/config.toml`) and the scripts of a skill are not read. They can run commands: look at
-  them yourself.
+  (`.codex/config.toml`), the scripts of a skill, and files that an instruction refers to
+  (`@docs/more.md`) are not read. They can run commands or give orders: look at them yourself.
+- `--allow-server NAME=COMMAND` doesn't compare the server's environment variables (`env`), and those
+  can change what a command does.
 - `node_modules`, `.venv` and `.git` are left out. An agent that looks there reads them all the same.
 - A package is judged by its name and age, not by its content. A harmful package that has been there
   for a while passes. Only direct dependencies are read, no lock files. Use a vulnerability scanner
