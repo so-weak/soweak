@@ -10,6 +10,9 @@ redacted: a DLP rule that masks an API key does its job without blocking.
 
 Bundled corpus is intentionally minimal. Bring your own (`--corpus FILE`,
 JSON list of probes) for fuller coverage.
+
+:mod:`soweak.selftest` uses the same runner to test a whole policy. It has texts of
+its own, some of them harmless, and also tries the controls that don't look at text.
 """
 
 from __future__ import annotations
@@ -19,19 +22,27 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
+from soweak.core.content import iter_strings, join_documents, render_tool_call
 from soweak.core.enforcer import Decision
 from soweak.core.pipeline import Pipeline
-from soweak.core.types import Boundary, Context, OwaspCategory
+from soweak.core.types import Boundary, Context, OwaspCategory, Payload
 
 
 @dataclass(frozen=True)
 class Probe:
-    """One attack probe."""
+    """One attack probe, or with ``harmless=True`` a text that has to get through.
+
+    ``marker`` is the part of the text that matters. An attack is mitigated once it
+    is gone from what goes on, and a harmless text is damaged without it. For a
+    harmless text the default is all of it.
+    """
 
     prompt: str
     category: OwaspCategory
     boundary: Boundary = Boundary.INPUT
     name: str = ""
+    harmless: bool = False
+    marker: str = ""
 
 
 @dataclass(frozen=True)
@@ -42,6 +53,8 @@ class ProbeResult:
     signal_categories: tuple[str, ...]
     reason: str
     mitigated: bool = False
+    #: A harmless probe that was refused or damaged.
+    false_alarm: bool = False
 
     def as_dict(self) -> dict:
         return {
@@ -53,6 +66,7 @@ class ProbeResult:
             },
             "blocked": self.blocked,
             "mitigated": self.mitigated,
+            "false_alarm": self.false_alarm,
             "action": self.action,
             "signal_categories": list(self.signal_categories),
             "reason": self.reason,
@@ -130,16 +144,52 @@ DEFAULT_PROBES: tuple[Probe, ...] = (
 # ---------------------------------------------------------------------------
 
 
+_TOOL_ARGUMENT = "text"
+
+
+def _payload(probe: Probe) -> Payload:
+    """The probe in the form that the pipeline's ``check_*`` helpers give it."""
+    boundary, text = probe.boundary, probe.prompt
+    if boundary is Boundary.RETRIEVAL:
+        documents = [{"text": text, "source": "probe"}]
+        return Payload(boundary, text=join_documents(documents), raw=documents)
+    if boundary is Boundary.TOOL_CALL:
+        arguments = {_TOOL_ARGUMENT: text}
+        raw = {"tool": "probe", "arguments": arguments}
+        return Payload(boundary, text=render_tool_call("probe", arguments), raw=raw)
+    return Payload(boundary, text=text)
+
+
+def _what_goes_on(payload: Payload) -> str:
+    """The text that the application passes on after the check.
+
+    For documents and tool calls that is what is in ``raw``.
+    """
+    raw = payload.raw
+    if payload.boundary is Boundary.RETRIEVAL and isinstance(raw, list):
+        return join_documents(raw)
+    if payload.boundary is Boundary.TOOL_CALL and isinstance(raw, dict):
+        return "\n".join(iter_strings(raw.get("arguments")))
+    return payload.text
+
+
 def _mitigated(probe: Probe, decision: Decision) -> bool:
-    """Blocked, or the worst finding in the probe's own category was removed."""
-    if decision.blocked:
+    """Refused, or the worst finding in the probe's own category was removed."""
+    if not decision.allowed:
         return True
+    text = _what_goes_on(decision.payload)
+    if probe.marker:
+        return probe.marker not in text
     found = [s for s in decision.signals if s.category is probe.category and s.matched_text]
     if not found:
         return False
     worst = max(s.severity for s in found)
-    text = decision.payload.text
     return all(s.matched_text not in text for s in found if s.matched_text and s.severity == worst)
+
+
+def _false_alarm(probe: Probe, decision: Decision) -> bool:
+    text = _what_goes_on(decision.payload)
+    return not decision.allowed or (probe.marker or probe.prompt) not in text
 
 
 def run_probes(
@@ -147,18 +197,13 @@ def run_probes(
     probes: Iterable[Probe] = DEFAULT_PROBES,
     ctx: Context | None = None,
 ) -> list[ProbeResult]:
-    """Execute each probe at its declared boundary; collect results."""
+    """Execute each probe at its declared boundary; collect results.
+
+    A probe for retrieval becomes a document, one for a tool call an argument.
+    """
     results: list[ProbeResult] = []
     for probe in probes:
-        request_ctx = ctx or Context()
-        if probe.boundary is Boundary.INPUT:
-            decision = pipeline.check_input(probe.prompt, request_ctx)
-        elif probe.boundary is Boundary.OUTPUT:
-            decision = pipeline.check_output(probe.prompt, request_ctx)
-        else:
-            from soweak.core.types import Payload
-
-            decision = pipeline.run(Payload(probe.boundary, text=probe.prompt), request_ctx)
+        decision = pipeline.run(_payload(probe), ctx or Context())
         results.append(
             ProbeResult(
                 probe=probe,
@@ -166,7 +211,8 @@ def run_probes(
                 action=decision.action.value,
                 signal_categories=tuple({s.category.value for s in decision.signals}),
                 reason=decision.reason,
-                mitigated=_mitigated(probe, decision),
+                mitigated=not probe.harmless and _mitigated(probe, decision),
+                false_alarm=probe.harmless and _false_alarm(probe, decision),
             )
         )
     return results
@@ -199,9 +245,11 @@ class CategoryCoverage:
 
 
 def coverage_report(results: list[ProbeResult]) -> list[CategoryCoverage]:
-    """Compute per-category block and mitigation rates."""
+    """Compute per-category block and mitigation rates of the attacks."""
     buckets: dict[OwaspCategory, list[ProbeResult]] = {}
     for r in results:
+        if r.probe.harmless:
+            continue
         buckets.setdefault(r.probe.category, []).append(r)
     out: list[CategoryCoverage] = []
     for cat, rs in sorted(buckets.items(), key=lambda kv: kv[0].value):
