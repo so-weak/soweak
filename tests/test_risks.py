@@ -15,14 +15,8 @@ from soweak.risks import RISKS, Coverage
 #: as long as it doesn't exist, and checked like the others once it does.
 #: Remove the entry when the feature is there.
 NOT_THERE_YET = {
-    "KillSwitch",
-    "KillSwitchEnforcer",
-    "SafeFetcher",
-    "StepLimit",
-    "ToolRule",
-    "ToolRuleDetector",
-    "check_packages",
-    "scan_project",
+    "soweak.packages.check_packages",
+    "soweak.project.scan_project",
 }
 
 TITLES = {

@@ -51,7 +51,7 @@ from soweak import (
 )
 from soweak.config import DEFAULT_DETECTOR_REGISTRY, DEFAULT_ENFORCER_REGISTRY, build_policy
 from soweak.core.detector import Detector
-from soweak.core.enforcer import Action, Decision, Enforcer
+from soweak.core.enforcer import Decision, Enforcer
 from soweak.detectors import (
     CanaryDetector,
     input_dlp_detector,
@@ -62,6 +62,7 @@ from soweak.detectors import (
     prompt_injection_detector,
     system_prompt_extraction_detector,
 )
+from soweak.limits import KillSwitch, KillSwitchEnforcer, StepLimit, ToolRule, ToolRuleDetector
 from soweak.redteam import DEFAULT_PROBES
 from soweak.risks import RISKS, Coverage
 from soweak.selftest import _GROUPS, Case, Check, SelfTestResult, run_selftest
@@ -756,19 +757,23 @@ def test_names_of_cases_are_unique(full):
 # ---------------------------------------------------------------------------
 
 
+class MyLimit(StepLimit):
+    """A subclass is no text rule either."""
+
+
 def _limit_policy(name: str) -> Policy:
-    limits = pytest.importorskip("soweak.limits")
-    if name == "step-limit":
-        return PolicyBuilder().on_tool_call().enforce(limits.StepLimit(max_steps=3)).build()
     if name == "kill-switch":
-        switch = limits.KillSwitch()
+        switch = KillSwitch()
         switch.stop("an incident", by="ops")
-        return limits.KillSwitchEnforcer(switch, agent="bot").protect(Policy(()))
-    detector = limits.ToolRuleDetector([limits.ToolRule("refund", {"amount": {"max": 100}})])
-    return PolicyBuilder().on_tool_call().detect(detector).enforce(BlockEnforcer()).build()
+        return KillSwitchEnforcer(switch, agent="bot").protect(Policy(()))
+    if name == "tool-rules":
+        detector = ToolRuleDetector([ToolRule("refund", {"amount": {"max": 100}})])
+        return policy_with("tool_call", detector)
+    kind = MyLimit if name == "subclass" else StepLimit
+    return PolicyBuilder().on_tool_call().enforce(kind(max_steps=3)).build()
 
 
-@pytest.mark.parametrize("name", ["step-limit", "kill-switch", "tool-rules"])
+@pytest.mark.parametrize("name", ["step-limit", "subclass", "kill-switch", "tool-rules"])
 def test_a_limit_is_no_catch(name: str) -> None:
     result = run_selftest(_limit_policy(name))
     assert (result.attacks, result.exit_code) == (0, 1)
@@ -776,25 +781,20 @@ def test_a_limit_is_no_catch(name: str) -> None:
     assert "Rules that aren't tried here: " in result.to_text()
 
 
-def test_rules_that_are_not_tried_are_named() -> None:
-    class Limit(BlockEnforcer):
-        name = "steps"
+def test_a_limit_does_not_hide_a_miss():
+    text = policy_with("tool_call", output_shell_detector())
+    alone = tried(run_selftest(text), "shell command in the arguments of a tool")
+    limit = PolicyBuilder().on_tool_call().enforce(StepLimit(max_steps=1)).build()
+    both = run_selftest(Policy(limit.rules + text.rules))
+    assert tried(both, "shell command in the arguments of a tool") == alone
 
-        def decide(self, payload, signals, ctx):
-            return Decision(Action.BLOCK, payload, reason="too many steps")
 
-    Limit.__module__ = "soweak.limits"
-    policy = (
-        PolicyBuilder()
-        .on_tool_call()
-        .enforce(Limit())
-        .on_retrieval()
-        .detect(ProvenanceDetector())
-        .enforce(BlockEnforcer())
-        .build()
+def test_rules_that_are_not_tried_are_named():
+    limit = PolicyBuilder().on_tool_call().enforce(StepLimit(max_steps=3)).build()
+    result = run_selftest(
+        Policy(limit.rules + policy_with("retrieval", ProvenanceDetector()).rules)
     )
-    result = run_selftest(policy)
-    assert result.left_out == ("steps at tool_call", "provenance at retrieval")
+    assert result.left_out == ("step-limit at tool_call", "provenance at retrieval")
     assert json.loads(result.to_json())["left_out"] == [*result.left_out]
     assert not result.attacks
 

@@ -56,6 +56,7 @@ from soweak.core.policy import Policy, Rule
 from soweak.core.types import Boundary, Context, OwaspCategory, Payload
 from soweak.detectors import CanaryDetector
 from soweak.flow import FLOW_SESSION_KEY, FlowDetector, FlowSession, _Rules
+from soweak.limits import KillSwitchEnforcer, StepLimit, ToolRuleDetector
 from soweak.mcp import McpGuard, _pins
 from soweak.rag import ProvenanceDetector, TenantIsolationDetector
 from soweak.redteam import Probe, run_probes
@@ -429,8 +430,7 @@ _TYPES = frozenset(t for group in _GROUPS for t in group.types)
 
 
 def _is_not_tried(part: Any) -> bool:
-    # What is in soweak.limits counts, compares or stops. None of it reads a text.
-    return isinstance(part, ProvenanceDetector) or type(part).__module__ == "soweak.limits"
+    return isinstance(part, (KillSwitchEnforcer, ProvenanceDetector, StepLimit, ToolRuleDetector))
 
 
 def _text_rules(policy: Policy) -> Policy:

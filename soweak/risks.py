@@ -114,7 +114,8 @@ _ALL = (
         "A model, package or tool server that you build on was tampered with, or never was what "
         "it claimed to be.",
         _HELPS,
-        "soweak.audit_tools.verify_against_manifest check_packages McpGuard pin_tools",
+        "soweak.audit_tools.verify_against_manifest soweak.packages.check_packages McpGuard "
+        "pin_tools",
         "`soweak audit model` compares a model file with a hash you recorded. MCP tools whose "
         "definition changed are refused. Packages are checked by name, not by what is in them.",
         "Choose your sources, pin versions, and run a vulnerability scanner.",
@@ -148,7 +149,7 @@ _ALL = (
         "Excessive Agency",
         "The model has more tools, rights or freedom than its task needs, and uses them wrongly.",
         _STOPS,
-        "guarded_tool authorize FlowDetector ToolRule SafeFetcher",
+        "guarded_tool authorize FlowDetector ToolRule soweak.fetch.SafeFetcher",
         "A guarded tool doesn't run without its scopes, without the approval you ask for, or "
         "beyond its rate limit, whatever the model says.",
         "Guard every tool, grant few scopes, and decide what a person has to approve. A call that "
@@ -236,7 +237,8 @@ _ALL = (
         "Agentic Supply Chain Vulnerabilities",
         "A tool, plugin or agent that is loaded at run time is hostile, or becomes so later.",
         _HELPS,
-        "McpGuard pin_tools verify_tools check_packages scan_project",
+        "McpGuard pin_tools verify_tools soweak.packages.check_packages "
+        "soweak.project.scan_project",
         "With a lock, new and changed MCP tools are refused, and scan_project reports servers "
         "without a fixed version. What happens behind an unchanged definition can't be seen.",
         "Look at tools before you pin them, and pin the versions of packages and servers.",
@@ -246,7 +248,7 @@ _ALL = (
         "Unexpected Code Execution (RCE)",
         "Text turns into code: the agent runs a command or script that an attacker shaped.",
         _HELPS,
-        "guarded_tool ToolRule soweak.detectors.output_shell_detector scan_project",
+        "guarded_tool ToolRule soweak.detectors.output_shell_detector soweak.project.scan_project",
         "Approvals and argument rules hold for the tools you guard. Dangerous commands are only "
         "recognised by pattern.",
         "Run generated code in a sandbox without secrets and network access, or not at all.",
@@ -309,7 +311,7 @@ _ALL = (
         "Keys and tokens end up in config files, prompts, memory or logs, where others find them.",
         _HELPS,
         "soweak.detectors.input_dlp_detector soweak.detectors.output_dlp_detector RedactEnforcer "
-        "scan_project",
+        "soweak.project.scan_project",
         "Tokens in known formats are masked in text that goes through the pipeline, and "
         "scan_project reports secrets that an MCP config has in plain text.",
         "Use a secret store and short-lived tokens, and replace every token that was exposed.",
@@ -341,7 +343,8 @@ _ALL = (
         "Software Supply Chain Attacks & Dependency Tampering",
         "A server, SDK or plugin from a public registry contains hostile code.",
         _HELPS,
-        "check_packages soweak.audit_tools.check_packages_against_blocklist scan_project",
+        "soweak.packages.check_packages soweak.audit_tools.check_packages_against_blocklist "
+        "soweak.project.scan_project",
         "Packages are checked by name, and MCP configs for servers without a fixed version. "
         "Nobody looks into their code.",
         "Pin versions with hashes, run a vulnerability scanner, and give servers few rights.",
@@ -351,7 +354,7 @@ _ALL = (
         "Command Injection & Execution",
         "A tool builds a command, query or path from model text, and the text breaks out of it.",
         _HELPS,
-        "is_safe_sql ToolRule soweak.detectors.output_shell_detector scan_project",
+        "is_safe_sql ToolRule soweak.detectors.output_shell_detector soweak.project.scan_project",
         "SQL that isn't one of four statement types is refused, and argument rules limit values. "
         "Other commands are only recognised by pattern.",
         "Pass arguments as a list and never through a shell, and use query parameters.",
@@ -392,7 +395,7 @@ _ALL = (
         "Shadow MCP Servers",
         "MCP servers are running that nobody approved or knows about.",
         _YOURS,
-        "McpGuard scan_project",
+        "McpGuard soweak.project.scan_project",
         "With a lock, your own client uses only the tools you looked at, and scan_project reports "
         "servers in a repository that aren't on your list. Others can't be found from in here.",
         "Keep a list of approved servers, and look for others in the network.",

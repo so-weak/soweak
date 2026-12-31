@@ -91,21 +91,21 @@ _COVERED = """
 9.2.2 2 ~ ToolCall FlowCall | The handler gets all arguments as the function will get them. How a person sees them is up to you.
 9.2.6 2 ~ soweak.ml.llm_judge_classifier MLClassifierDetector | A second model can judge tool calls beside the fixed rules. The model is yours to bring.
 9.3.5 2 ~ FlowDetector | Once a conversation has read untrusted and private data, tools that send data out are refused. Other tools stay open.
-9.3.7 2 ~ URLAllowlist SafeFetcher McpGuard check_packages | Lists of allowed hosts and MCP tools; packages are checked by name. Your agent has to ask them first.
+9.3.7 2 ~ URLAllowlist soweak.fetch.SafeFetcher McpGuard soweak.packages.check_packages | Lists of allowed hosts and MCP tools; packages are checked by name. Your agent has to ask them first.
 9.4.1 2 ~ MessageSigner | Each agent signs with its own name and key. Only your other agents know these.
 9.4.3 3 ~ MessageVerifier MemoryGuard | The old and the new key work side by side while you replace one. The schedule is yours.
 9.4.4 3 + MemoryGuard | Stored entries are signed, and a changed one is refused. Use `versions=`, or an old entry can be put back.
 9.5.1 2 + guarded_tool ToolRule ToolRuleDetector | Scopes decide which tools may run, and rules for arguments with which values.
 9.5.3 2 + guarded_tool FlowDetector ToolRuleDetector | Scopes, approvals and rules are decided in code, never by the model. This holds for the tools that you guard.
-9.5.4 2 ~ soweak.detectors.input_dlp_detector RedactEnforcer scan_project | Masks known formats in what the model reads, and reports secrets that MCP configs have in plain text.
+9.5.4 2 ~ soweak.detectors.input_dlp_detector RedactEnforcer soweak.project.scan_project | Masks known formats in what the model reads, and reports secrets that MCP configs have in plain text.
 9.5.5 2 ~ MessageVerifier | Accepts messages only from the senders that you list. What each of them may ask for is yours to check.
 9.5.6 3 ~ guarded_tool | Compares the scopes at every call with those in the Context. Keeping the Context up to date is yours.
 9.6.1 1 + KillSwitch KillSwitchEnforcer | Refuses new requests and answers, and ends a stream at its next piece. A request that is already running isn't cancelled at the provider.
 9.6.2 2 ~ guarded_tool | Without a yes the function doesn't run. The time limit has to be in your handler.
 9.6.3 3 ~ KillSwitch | Can be used from a shell, through a file. Keep that file where the agent can't write.
-10.1.2 2 ~ scan_project McpGuard | Reports servers in a repository that aren't on your list. It doesn't keep a client from connecting to one.
+10.1.2 2 ~ soweak.project.scan_project McpGuard | Reports servers in a repository that aren't on your list. It doesn't keep a client from connecting to one.
 10.2.5 2 ~ guarded_tool ToolRuleDetector | Checks scopes and arguments on a server that you write. You check the token and fill the Context.
-10.3.1 1 ~ scan_project | Reports configs that reach a server over plain http.
+10.3.1 1 ~ soweak.project.scan_project | Reports configs that reach a server over plain http.
 10.4.2 1 + McpGuard | Screens definitions and results, if the pipeline has rules for retrieval. Known wordings are found, most new ones aren't.
 10.4.3 1 ~ ToolRule ToolRuleDetector | On a server that you write, refuses arguments that aren't in the rule or are too long. Your framework may drop unknown ones before that.
 10.4.6 2 ~ MessageSigner MessageVerifier | Can sign a result with an id and a time and accept it once, if you build it into both sides. McpGuard doesn't do it.

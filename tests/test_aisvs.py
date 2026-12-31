@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import importlib
 import json
 import re
 
@@ -11,7 +10,7 @@ import pytest
 import soweak
 import soweak.cli
 from soweak.aisvs import AISVS_VERSION, REQUIREMENTS, aisvs_report
-from tests.test_risks import NOT_THERE_YET
+from tests.test_risks import NOT_THERE_YET, exists
 
 #: The levels of the requirements 1, 2, 3 ... in each section of AISVS 1.01, read from the
 #: published files. "-" is a number that isn't in use.
@@ -84,11 +83,9 @@ FEATURES = sorted({name for r in REQUIREMENTS.values() for name in r.features})
 
 @pytest.mark.parametrize("name", FEATURES)
 def test_every_feature_exists(name):
-    module, _, attribute = name.rpartition(".")
-    found = hasattr(importlib.import_module(module or "soweak"), attribute)
-    if not found and name in NOT_THERE_YET:
+    if name in NOT_THERE_YET and not exists(name):
         pytest.skip(f"{name} isn't there yet")
-    assert found, f"{name} doesn't exist"
+    assert exists(name)
 
 
 def test_code_in_the_text_names_something_real():
