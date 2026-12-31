@@ -99,6 +99,8 @@ reply = "Revenue rose four percent. The company will buy three startups next yea
 [s.matched_text for s in grounded.check_output(reply, source).signals]  # -> ['The company will buy three startups next year.']
 ```
 
+Pass a list of documents under `RETRIEVED_DOCS_KEY` instead, if you have that.
+
 `GroundingDetector` counts words that a sentence shares with the source.
 `EmbeddingGroundingDetector` compares by meaning: give it a function from texts to vectors, or
 `soweak.embeddings.sentence_transformer_embedder()` from `soweak[embeddings]`. It uses

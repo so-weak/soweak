@@ -61,8 +61,8 @@ aren't modelled.
 
 ## Who is counted
 
-`scope_attr` names the field of `Context` to count by: `user_id` (the default), `tenant_id`,
-`session_id` or `request_id`. A misspelled one is an error. Callers without a value share one
+`scope_attr` names the field of `Context` to count by: `user_id` (the default), `tenant_id` or
+`session_id`. A misspelled one is an error. Callers without a value share one
 budget named `"default"`.
 
 `RateLimiter(requests_per_minute=30).allow("alice")` returns `True` or `False` for use outside a

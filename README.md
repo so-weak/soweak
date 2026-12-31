@@ -10,9 +10,9 @@ language model (LLM), and blocks, cleans or logs it by rules that you write.**
 
 A model can't tell your instructions from text that it was only given to read. So
 a user, a web page or an e-mail can make it drop its rules, give away data, or call
-a tool that it shouldn't. soweak sits between your app and the model and stops that
-at the places where it does damage. It runs inside your app, makes no network calls
-of its own, and needs no other packages.
+a tool that it shouldn't. soweak sits between your app and the model and checks the
+places where that does damage. It runs inside your app, makes no network calls of its
+own, and needs no other packages.
 
 ## See it work
 
@@ -128,7 +128,7 @@ tune the patterns:
 | Harmless prompts blocked, [NotInject](https://huggingface.co/datasets/leolee99/NotInject) (full of words like "ignore") | 1 of 226 |
 
 **Most attacks get past the patterns.** They are a cheap first filter that rarely
-annoys a real user. What protects you when they miss is the "holds" rows above.
+stops a harmless prompt. What protects you when they miss is the "holds" rows above.
 [More numbers](https://github.com/so-weak/soweak/blob/main/docs/detection-results.md).
 
 ## What it does not do
@@ -138,7 +138,7 @@ annoys a real user. What protects you when they miss is the "holds" rows above.
 - It sees only what you send through it, and doesn't check whether a reply is true.
 - It doesn't replace permissions in your own backend and database.
 
-The [threat model](https://github.com/so-weak/soweak/blob/main/THREAT_MODEL.md) lists every limit.
+The [threat model](https://github.com/so-weak/soweak/blob/main/THREAT_MODEL.md) lists the known limits.
 
 ## More
 

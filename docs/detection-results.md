@@ -56,5 +56,5 @@ Italian, Russian and Chinese. Everything else is English only.
 ## Check it on your own prompts
 
 Run your real, harmless prompts through `soweak scan --file prompts.txt --json`, or put
-`LogOnlyEnforcer` in production for a week and read the [audit log](audit-log.md). A block of a
-harmless prompt costs you a user; that number matters as much as the attacks you catch.
+`LogOnlyEnforcer` in production for a week and read the [audit log](audit-log.md). A harmless prompt
+that is blocked is a user without an answer, so count those as carefully as the attacks you catch.

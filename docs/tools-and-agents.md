@@ -90,9 +90,10 @@ pipeline.check_tool_call("send_email", {"to": "ann@example.com"}, ctx).blocked  
 - A tool that you didn't list counts as one that sends data out. Change that with
   `FlowDetector(tools, unknown=...)`.
 - `FlowDetector(tools, approval_handler=ask)` lets a person approve one call. The handler
-  gets a `FlowCall`: a `ToolCall` with `untrusted_sources` and `private_sources`. Approval
-  never allows an argument that was copied from untrusted text.
-- `session.copied_from(value)` tells where a value was read.
+  gets a `FlowCall`: a `ToolCall` with `untrusted_sources` and `private_sources`.
+- Approval never allows an argument that was copied from untrusted text. To let it through, show
+  the value to the user and call `add_trusted(value)` once they confirm it.
+  `session.copied_from(value)` tells where it was read.
 
 The wrapped [clients](llm-clients.md) apply these rules to every tool call, if the context
 that you pass holds the session. They don't record what the model reads: you do. Without a
@@ -126,5 +127,7 @@ It works above or below `@guarded_tool`, and reports to the same callback.
 - Copies are found, also with other spacing, case or look-alike letters. A value that the
   model translated, encoded or put together from parts is not. The rule about private
   data doesn't depend on that, so declare `sends_out` truthfully.
+- A session keeps a million characters (`max_chars=`). When older untrusted text had to go, only
+  values that the user typed are accepted.
 - An approval handler that isn't async blocks its thread until the person answers.
 - Scopes don't replace the permissions in your own backend.

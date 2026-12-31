@@ -118,5 +118,7 @@ apply if you have any, otherwise the `OUTPUT` rules. The wrappers do the same.
   `system_instruction` never.
 - The history is scanned on every call. Drop a refused message from it, or the next
   call is refused too.
+- Give the Google SDK Python functions as tools. An MCP session as a tool is refused, because the
+  SDK would call it before the check.
 - A match longer than the 100 characters is still blocked in a stream, but its start
   may have been shown.
