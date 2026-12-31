@@ -80,19 +80,14 @@ class UnsafeURLError(ValueError):
 
 # Listed here because ``ipaddress`` can't decide it: ``is_global`` is true for
 # multicast, NAT64 and site-local addresses, and what ``is_private`` covers has
-# changed in patch releases. From the IANA special-purpose address registries.
-_NOT_PUBLIC = tuple(
-    map(
-        ipaddress.ip_network,
-        """
+# changed in patch releases. From the IANA special-purpose address registries,
+# and 168.63.129.16, where Azure machines get their settings.
+_SPECIAL = """
     0.0.0.0/8 10.0.0.0/8 100.64.0.0/10 127.0.0.0/8 169.254.0.0/16 172.16.0.0/12 192.0.0.0/24
     192.0.2.0/24 192.88.99.0/24 192.168.0.0/16 198.18.0.0/15 198.51.100.0/24 203.0.113.0/24
-    224.0.0.0/4 240.0.0.0/4
-    168.63.129.16/32
-    2001::/23 2001:db8::/32 2002::/16 3fff::/20
-    """.split(),
-    )
-)  # noqa: SIM905 - 168.63.129.16 serves the metadata of Azure machines
+    224.0.0.0/4 240.0.0.0/4 168.63.129.16/32 2001::/23 2001:db8::/32 2002::/16 3fff::/20
+    """.split()  # noqa: SIM905 - easier to read than a list of strings
+_NOT_PUBLIC = tuple(map(ipaddress.ip_network, _SPECIAL))
 #: Every other IPv6 address is special: local, multicast, or one that holds an
 #: IPv4 address (IPv4-mapped, NAT64), which could be any of the above.
 _PUBLIC_V6 = ipaddress.ip_network("2000::/3")
@@ -312,7 +307,9 @@ class SafeFetcher:
         self._timeout, self._max_bytes = timeout, max_bytes
         self._max_redirects = max_redirects
         self._proxy = urllib.parse.urlsplit(proxy) if proxy is not None else None
-        if self._proxy and not (self._proxy.scheme == "http" and self._proxy.hostname):
+        if self._proxy and not (
+            self._proxy.scheme == "http" and self._proxy.hostname and (self._proxy.port or 80)
+        ):
             raise ValueError("proxy must look like 'http://proxy.example.com:3128'")
         self._resolver = resolver or _system_resolver
         self._ssl = ssl_context

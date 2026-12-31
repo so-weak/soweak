@@ -356,6 +356,7 @@ def test_only_allowed_hosts():
         {"max_redirects": -1},
         {"proxy": "https://proxy:1"},
         {"proxy": "proxy:3128"},
+        {"proxy": "http://proxy:port"},
         {"ssl_context": ssl._create_unverified_context()},
     ],
 )
@@ -757,6 +758,14 @@ def test_tls_through_a_proxy(certificate, tls_server):
     assert fetch.get(f"https://good.example:{tls_server.port}/").content == b"secret"
     with pytest.raises(ssl.SSLCertVerificationError):
         fetch.get(f"https://bad.example:{tls_server.port}/")
+
+
+def test_the_time_limit_includes_the_handshake():
+    with socket.create_server((LOCAL, 0)) as silent:
+        started = time.monotonic()
+        with pytest.raises(TimeoutError):
+            fetcher(timeout=0.3).get(f"https://good.example:{silent.getsockname()[1]}/")
+    assert time.monotonic() - started < 3
 
 
 async def test_aget():
