@@ -218,6 +218,16 @@ dependencies = ["langchian==1.0"]
     ]
 
 
+def test_what_is_the_same_is_reported_once(tmp_path: Path) -> None:
+    extras = '[project.optional-dependencies]\na = ["six>=1"]\nall = [\n  "six>=1",\n]\n'
+    (finding,) = pyproject(tmp_path, extras)
+    assert (finding.code, finding.package, finding.line) == ("unpinned-package", "six", 2)
+    (tmp_path / "pyproject.toml").unlink()
+    text = '{"dependencies": {"a": "http://x.example/a"}, "devDependencies": {"a": "a/b"}}'
+    (tmp_path / "package.json").write_text(text)
+    assert [f.severity for f in check_packages(tmp_path)] == [Severity.HIGH, Severity.MEDIUM]
+
+
 def test_pyproject_that_leaves_something_out(tmp_path: Path) -> None:
     (finding,) = pyproject(tmp_path, '[project]\ndynamic = ["dependencies", "version"]')
     assert (finding.code, finding.severity) == ("not-checked", Severity.LOW)

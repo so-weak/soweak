@@ -529,8 +529,8 @@ def _check(
         if wrong:
             message = f"{written!r}: {registry.title} {wrong[1]}"
             add(shown, line, written, wrong[0], Severity.HIGH, message)
-    findings.sort(key=lambda f: (-f.severity, f.file, f.line, f.code))
-    return findings, len(seen)
+    once = dict.fromkeys(findings)  # the same requirement can be in two extras
+    return sorted(once, key=lambda f: (-f.severity, f.file, f.line, f.code)), len(seen)
 
 
 def audit_packages(
